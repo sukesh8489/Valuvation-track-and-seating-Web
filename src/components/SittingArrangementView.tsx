@@ -28,7 +28,6 @@ import * as XLSXStyle from 'xlsx-js-style';
 const XLSX: typeof XLSXStyle =
   (XLSXStyle as unknown as { default?: typeof XLSXStyle }).default || XLSXStyle;
 import { CollegeLogo } from './Logos/CollegeLogo';
-import { fetchSeatingState, SeatingBackendState } from '../services/api';
 import {
   signInWithGoogle,
   logoutFirebase,
@@ -47,8 +46,6 @@ import {
 
 interface SittingArrangementViewProps {
   onBackToLogin: () => void;
-  seatingAdminId?: string;
-  onSeatingLogout?: () => void;
 }
 
 interface SeatingDepartment {
@@ -795,8 +792,6 @@ function writeLocalSeatingBackup(backup: LocalSeatingBackup) {
 
 export const SittingArrangementView: React.FC<SittingArrangementViewProps> = ({
   onBackToLogin,
-  seatingAdminId,
-  onSeatingLogout,
 }) => {
   const initialBackup = useRef<LocalSeatingBackup | null>(readLocalSeatingBackup());
 
@@ -899,7 +894,6 @@ export const SittingArrangementView: React.FC<SittingArrangementViewProps> = ({
   };
   const firebaseUserRef = useRef(firebaseUser);
   firebaseUserRef.current = firebaseUser;
-  const legacyStateRef = useRef<SeatingBackendState | null>(null);
   const localAllocationEditUntilRef = useRef<number>(0);
   const allocationSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastSavedAllocSigRef = useRef<string>('');
@@ -1072,19 +1066,9 @@ export const SittingArrangementView: React.FC<SittingArrangementViewProps> = ({
       } catch {}
     };
 
-    let active = true;
     let didInitialDeptSync = false;
     let didInitialStudSync = false;
     let didInitialAllocSync = false;
-
-    const legacyPromise: Promise<SeatingBackendState | null> = alreadyMigrated
-      ? Promise.resolve(null)
-      : fetchSeatingState()
-          .then((state) => {
-            if (active) legacyStateRef.current = state;
-            return state;
-          })
-          .catch(() => null);
 
     const unsubFirestore = subscribeSeatingFirestore({
       onDepartments: (cloudDepts, meta) => {
@@ -1102,21 +1086,19 @@ export const SittingArrangementView: React.FC<SittingArrangementViewProps> = ({
             return;
           }
 
-          // Firestore has no departments yet: seed once from legacy data or defaults
-          legacyPromise.then((legacy) => {
-            if (!active) return;
-            const seedDepts =
-              legacy?.departments && legacy.departments.length > 0
-                ? legacy.departments
-                : DEFAULT_DEPARTMENTS;
-            setDepartments(sortDepartments(seedDepts));
-            hasHydratedRef.current = true;
-            saveSeatingDeptsBatchToFirestore(seedDepts)
-              .then(() => markMigrated())
-              .catch((err) => {
-                handleFirebaseWriteError(err);
-              });
-          });
+          // Firestore has no departments yet: seed once from local backup or defaults
+          const backup = alreadyMigrated ? null : readLocalSeatingBackup();
+          const seedDepts =
+            backup?.departments && backup.departments.length > 0
+              ? backup.departments
+              : DEFAULT_DEPARTMENTS;
+          setDepartments(sortDepartments(seedDepts));
+          hasHydratedRef.current = true;
+          saveSeatingDeptsBatchToFirestore(seedDepts)
+            .then(() => markMigrated())
+            .catch((err) => {
+              handleFirebaseWriteError(err);
+            });
           return;
         }
 
@@ -1138,31 +1120,24 @@ export const SittingArrangementView: React.FC<SittingArrangementViewProps> = ({
             return;
           }
 
-          // One-time migration if Firestore starts empty and legacy data exists
-          legacyPromise.then((legacy) => {
-            if (!active) return;
-            const backup = readLocalSeatingBackup();
-            const legacyStudents =
-              legacy?.students && legacy.students.length > 0
-                ? legacy.students
-                : backup?.students && backup.students.length > 0
-                  ? backup.students
-                  : [];
+          // One-time migration if Firestore starts empty and local backup has students
+          const backup = readLocalSeatingBackup();
+          const legacyStudents =
+            backup?.students && backup.students.length > 0 ? backup.students : [];
 
-            if (legacyStudents.length > 0) {
-              setStudents(legacyStudents);
-              hasHydratedRef.current = true;
-              saveSeatingStudentsBatchToFirestore(legacyStudents)
-                .then(() => markMigrated())
-                .catch((err) => {
-                  handleFirebaseWriteError(err);
-                });
-            } else {
-              setStudents([]);
-              hasHydratedRef.current = true;
-              markMigrated();
-            }
-          });
+          if (legacyStudents.length > 0) {
+            setStudents(legacyStudents);
+            hasHydratedRef.current = true;
+            saveSeatingStudentsBatchToFirestore(legacyStudents)
+              .then(() => markMigrated())
+              .catch((err) => {
+                handleFirebaseWriteError(err);
+              });
+          } else {
+            setStudents([]);
+            hasHydratedRef.current = true;
+            markMigrated();
+          }
           return;
         }
 
@@ -1193,32 +1168,27 @@ export const SittingArrangementView: React.FC<SittingArrangementViewProps> = ({
             return;
           }
 
-          legacyPromise.then((legacy) => {
-            if (!active) return;
-            const backup = readLocalSeatingBackup();
-            const legacyAlloc =
-              legacy?.allocations && legacy.allocations.rooms && legacy.allocations.rooms.length > 0
-                ? legacy.allocations
-                : backup?.allocations && backup.allocations.rooms && backup.allocations.rooms.length > 0
-                  ? backup.allocations
-                  : null;
+          const backup = readLocalSeatingBackup();
+          const legacyAlloc =
+            backup?.allocations && backup.allocations.rooms && backup.allocations.rooms.length > 0
+              ? backup.allocations
+              : null;
 
-            if (legacyAlloc && legacyAlloc.rooms.length > 0) {
-              setExamMonthYear(legacyAlloc.examMonthYear);
-              setExamDate(legacyAlloc.examDate);
-              setExamSession(legacyAlloc.examSession);
-              if (legacyAlloc.examType) setExamType(legacyAlloc.examType);
-              if (legacyAlloc.examTime) setExamTime(legacyAlloc.examTime);
-              if (legacyAlloc.roomListInput) setRoomListInput(legacyAlloc.roomListInput);
-              setGeneratedRooms(legacyAlloc.rooms);
-              saveSeatingAllocationToFirestore(legacyAlloc)
-                .then(() => markMigrated())
-                .catch((err) => {
-                  handleFirebaseWriteError(err);
-                });
-            }
-            hasHydratedRef.current = true;
-          });
+          if (legacyAlloc && legacyAlloc.rooms.length > 0) {
+            setExamMonthYear(legacyAlloc.examMonthYear);
+            setExamDate(legacyAlloc.examDate);
+            setExamSession(legacyAlloc.examSession);
+            if (legacyAlloc.examType) setExamType(legacyAlloc.examType);
+            if (legacyAlloc.examTime) setExamTime(legacyAlloc.examTime);
+            if (legacyAlloc.roomListInput) setRoomListInput(legacyAlloc.roomListInput);
+            setGeneratedRooms(legacyAlloc.rooms);
+            saveSeatingAllocationToFirestore(legacyAlloc)
+              .then(() => markMigrated())
+              .catch((err) => {
+                handleFirebaseWriteError(err);
+              });
+          }
+          hasHydratedRef.current = true;
           return;
         }
 
@@ -1238,7 +1208,6 @@ export const SittingArrangementView: React.FC<SittingArrangementViewProps> = ({
     });
 
     return () => {
-      active = false;
       unsubFirestore();
     };
   }, [authReady, firebaseUid, handleFirebaseWriteError, sortDepartments]);
@@ -3206,16 +3175,6 @@ export const SittingArrangementView: React.FC<SittingArrangementViewProps> = ({
               <p className="text-[11px] text-slate-300">Firebase Database Access</p>
             </div>
           </div>
-          {onSeatingLogout && (
-            <button
-              type="button"
-              onClick={onSeatingLogout}
-              className="px-2.5 py-1.5 text-xs font-semibold bg-rose-600/20 hover:bg-rose-600/35 text-rose-200 border border-rose-500/30 rounded-lg transition flex items-center gap-1"
-            >
-              <LogOut className="w-3.5 h-3.5" />
-              <span>Sign Out</span>
-            </button>
-          )}
         </div>
 
         <div className="p-7 text-center space-y-4">
@@ -3295,17 +3254,15 @@ export const SittingArrangementView: React.FC<SittingArrangementViewProps> = ({
             <ArrowLeft className="w-3.5 h-3.5" />
             <span>Back to Valuation</span>
           </button>
-          {onSeatingLogout && (
-            <button
-              type="button"
-              onClick={onSeatingLogout}
-              title={seatingAdminId ? `Signed in as ${seatingAdminId}. Click to sign out.` : 'Sign out of Seating Portal'}
-              className="px-3 py-1.5 text-xs font-semibold bg-rose-600/20 hover:bg-rose-600/35 text-rose-200 border border-rose-500/30 rounded-lg transition flex items-center gap-1.5"
-            >
-              <LogOut className="w-3.5 h-3.5" />
-              <span>Sign Out</span>
-            </button>
-          )}
+          <button
+            type="button"
+            onClick={() => logoutFirebase()}
+            title={firebaseUser.email ? `Signed in as ${firebaseUser.email}. Click to sign out.` : 'Sign out'}
+            className="px-3 py-1.5 text-xs font-semibold bg-rose-600/20 hover:bg-rose-600/35 text-rose-200 border border-rose-500/30 rounded-lg transition flex items-center gap-1.5"
+          >
+            <LogOut className="w-3.5 h-3.5" />
+            <span>Sign Out</span>
+          </button>
         </div>
       </div>
 
