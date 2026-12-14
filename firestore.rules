@@ -1,0 +1,196 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net: Default-Deny Catch-All
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Global Hardened Primitives ---
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isBootstrapAdmin() {
+      return isVerified() && request.auth.token.email == 'sukesh9116@gmail.com';
+    }
+
+    function isAdmin() {
+      return isBootstrapAdmin() || (
+        isVerified() &&
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    // --- Validation Blueprints ---
+    function isValidAdminDoc(data) {
+      return data.keys().hasAll(['uid', 'email', 'role', 'createdAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'role', 'createdAt']) &&
+        isValidId(data.uid) &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 150 &&
+        data.role is string && data.role == 'admin' &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidDepartment(data) {
+      return data.keys().hasAll(['code', 'name', 'updatedBy', 'updatedAt']) &&
+        data.keys().hasOnly(['code', 'name', 'updatedBy', 'updatedAt']) &&
+        data.code is string && data.code.size() >= 1 && data.code.size() <= 24 &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+        data.updatedBy is string && data.updatedBy == request.auth.uid &&
+        data.updatedAt == request.time;
+    }
+
+    function isValidStudent(data) {
+      return data.keys().hasAll(['deptCode', 'semester', 'rollNumber', 'updatedBy', 'updatedAt']) &&
+        data.keys().hasOnly(['deptCode', 'semester', 'rollNumber', 'studentName', 'passedOutYear', 'updatedBy', 'updatedAt']) &&
+        data.deptCode is string && data.deptCode.size() >= 1 && data.deptCode.size() <= 24 &&
+        data.semester is int && data.semester >= 1 && data.semester <= 9 &&
+        data.rollNumber is string && data.rollNumber.size() >= 1 && data.rollNumber.size() <= 50 &&
+        (!('studentName' in data) || (data.studentName is string && data.studentName.size() <= 120)) &&
+        (!('passedOutYear' in data) || (data.passedOutYear is string && data.passedOutYear.size() <= 20)) &&
+        data.updatedBy is string && data.updatedBy == request.auth.uid &&
+        data.updatedAt == request.time;
+    }
+
+    function isValidAllocation(data) {
+      return data.keys().hasAll(['examMonthYear', 'examDate', 'examSession', 'rooms', 'updatedBy', 'updatedAt']) &&
+        data.keys().hasOnly(['examMonthYear', 'examDate', 'examSession', 'examType', 'examTime', 'roomListInput', 'rooms', 'updatedBy', 'updatedAt']) &&
+        data.examMonthYear is string && data.examMonthYear.size() >= 1 && data.examMonthYear.size() <= 60 &&
+        data.examDate is string && data.examDate.size() >= 1 && data.examDate.size() <= 30 &&
+        data.examSession is string && (data.examSession == 'FN' || data.examSession == 'AN') &&
+        (!('examType' in data) || (data.examType is string && data.examType.size() <= 100)) &&
+        (!('examTime' in data) || (data.examTime is string && data.examTime.size() <= 50)) &&
+        (!('roomListInput' in data) || (data.roomListInput is string && data.roomListInput.size() <= 500)) &&
+        data.rooms is list && data.rooms.size() <= 100 &&
+        (data.rooms.size() == 0 || data.rooms[0] is map) &&
+        data.updatedBy is string && data.updatedBy == request.auth.uid &&
+        data.updatedAt == request.time;
+    }
+
+    function isValidValuationDay(data) {
+      return data.keys().hasAll(['date', 'completed', 'updatedBy', 'updatedAt']) &&
+        data.keys().hasOnly(['date', 'totalTarget', 'completed', 'status', 'updatedBy', 'updatedAt']) &&
+        data.date is string && data.date.size() >= 1 && data.date.size() <= 30 &&
+        data.completed is number && data.completed >= 0 &&
+        (!('totalTarget' in data) || (data.totalTarget is number && data.totalTarget >= 0)) &&
+        (!('status' in data) || (data.status is string && data.status.size() <= 50)) &&
+        data.updatedBy is string && data.updatedBy == request.auth.uid &&
+        data.updatedAt == request.time;
+    }
+
+    function isValidValuationRecord(data) {
+      return data.keys().hasAll(['staffName', 'subject', 'paperCount', 'updatedBy', 'updatedAt']) &&
+        data.keys().hasOnly(['staffName', 'college', 'subject', 'paperCount', 'session', 'updatedBy', 'updatedAt']) &&
+        data.staffName is string && data.staffName.size() >= 1 && data.staffName.size() <= 100 &&
+        data.subject is string && data.subject.size() >= 1 && data.subject.size() <= 150 &&
+        data.paperCount is number && data.paperCount >= 0 &&
+        (!('college' in data) || (data.college is string && data.college.size() <= 20)) &&
+        (!('session' in data) || (data.session is string && data.session.size() <= 50)) &&
+        data.updatedBy is string && data.updatedBy == request.auth.uid &&
+        data.updatedAt == request.time;
+    }
+
+    function isValidHallAllocation(data) {
+      return data.keys().hasAll(['hallName', 'capacity', 'updatedBy', 'updatedAt']) &&
+        data.keys().hasOnly(['hallName', 'building', 'capacity', 'updatedBy', 'updatedAt']) &&
+        data.hallName is string && data.hallName.size() >= 1 && data.hallName.size() <= 100 &&
+        data.capacity is number && data.capacity > 0 && data.capacity <= 500 &&
+        (!('building' in data) || (data.building is string && data.building.size() <= 100)) &&
+        data.updatedBy is string && data.updatedBy == request.auth.uid &&
+        data.updatedAt == request.time;
+    }
+
+    // --- Collection Rules ---
+
+    // Admins RBAC directory (PII isolated to owner or bootstrap admin)
+    match /admins/{adminId} {
+      allow get: if isVerified() && isValidId(adminId) && (request.auth.uid == adminId || isBootstrapAdmin());
+      allow list: if isBootstrapAdmin();
+      allow create: if isBootstrapAdmin() && isValidId(adminId) && isValidAdminDoc(incoming()) &&
+        incoming().uid == adminId &&
+        incoming().createdAt == request.time;
+      allow update: if isBootstrapAdmin() && isValidId(adminId) && isValidAdminDoc(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['email', 'role']);
+      allow delete: if isBootstrapAdmin() && isValidId(adminId);
+    }
+
+    // Seating Portal Departments
+    match /seating_departments/{deptId} {
+      allow get: if isAdmin() && isValidId(deptId);
+      allow list: if isBootstrapAdmin() || (isVerified() && existing().updatedBy == request.auth.uid);
+      allow create: if isVerified() && isValidId(deptId) && isValidDepartment(incoming()) && isAdmin();
+      allow update: if isVerified() && isValidId(deptId) && isValidDepartment(incoming()) && isAdmin() &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['code', 'name', 'updatedBy', 'updatedAt']);
+      allow delete: if isVerified() && isValidId(deptId) && isAdmin();
+    }
+
+    // Seating Portal Students
+    match /seating_students/{studentId} {
+      allow get: if isAdmin() && isValidId(studentId);
+      allow list: if isBootstrapAdmin() || (isVerified() && existing().updatedBy == request.auth.uid);
+      allow create: if isVerified() && isValidId(studentId) && isValidStudent(incoming()) && isAdmin();
+      allow update: if isVerified() && isValidId(studentId) && isValidStudent(incoming()) && isAdmin() &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['deptCode', 'semester', 'rollNumber', 'studentName', 'passedOutYear', 'updatedBy', 'updatedAt']);
+      allow delete: if isVerified() && isValidId(studentId) && isAdmin();
+    }
+
+    // Seating Portal Generated Allocations
+    match /seating_allocations/{allocationId} {
+      allow get: if isAdmin() && isValidId(allocationId);
+      allow list: if isBootstrapAdmin() || (isVerified() && existing().updatedBy == request.auth.uid);
+      allow create: if isVerified() && isValidId(allocationId) && isValidAllocation(incoming()) && isAdmin();
+      allow update: if isVerified() && isValidId(allocationId) && isValidAllocation(incoming()) && isAdmin() &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['examMonthYear', 'examDate', 'examSession', 'examType', 'examTime', 'roomListInput', 'rooms', 'updatedBy', 'updatedAt']);
+      allow delete: if isVerified() && isValidId(allocationId) && isAdmin();
+    }
+
+    // Central Valuation Days
+    match /valuation_days/{dayId} {
+      allow get: if isAdmin() && isValidId(dayId);
+      allow list: if isBootstrapAdmin() || (isVerified() && existing().updatedBy == request.auth.uid);
+      allow create: if isVerified() && isValidId(dayId) && isValidValuationDay(incoming()) && isAdmin();
+      allow update: if isVerified() && isValidId(dayId) && isValidValuationDay(incoming()) && isAdmin() &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['date', 'totalTarget', 'completed', 'status', 'updatedBy', 'updatedAt']);
+      allow delete: if isVerified() && isValidId(dayId) && isAdmin();
+    }
+
+    // Central Valuation Records
+    match /valuation_records/{recordId} {
+      allow get: if isAdmin() && isValidId(recordId);
+      allow list: if isBootstrapAdmin() || (isVerified() && existing().updatedBy == request.auth.uid);
+      allow create: if isVerified() && isValidId(recordId) && isValidValuationRecord(incoming()) && isAdmin();
+      allow update: if isVerified() && isValidId(recordId) && isValidValuationRecord(incoming()) && isAdmin() &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['staffName', 'college', 'subject', 'paperCount', 'session', 'updatedBy', 'updatedAt']);
+      allow delete: if isVerified() && isValidId(recordId) && isAdmin();
+    }
+
+    // Hall Allocations
+    match /hall_allocations/{hallId} {
+      allow get: if isAdmin() && isValidId(hallId);
+      allow list: if isBootstrapAdmin() || (isVerified() && existing().updatedBy == request.auth.uid);
+      allow create: if isVerified() && isValidId(hallId) && isValidHallAllocation(incoming()) && isAdmin();
+      allow update: if isVerified() && isValidId(hallId) && isValidHallAllocation(incoming()) && isAdmin() &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['hallName', 'building', 'capacity', 'updatedBy', 'updatedAt']);
+      allow delete: if isVerified() && isValidId(hallId) && isAdmin();
+    }
+  }
+}

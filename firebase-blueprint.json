@@ -1,0 +1,273 @@
+{
+  "entities": {
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "Authorized Exam Cell and Valuation administrator record for RBAC verification.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 150
+        },
+        "role": {
+          "type": "string",
+          "enum": ["admin"],
+          "maxLength": 20
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "role", "createdAt"]
+    },
+    "SeatingDepartment": {
+      "title": "SeatingDepartment",
+      "description": "Academic department configured in the Student Seating Portal.",
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 24
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "updatedBy": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["code", "name", "updatedBy", "updatedAt"]
+    },
+    "SeatingStudent": {
+      "title": "SeatingStudent",
+      "description": "Student examination roll number enrolled under a department and semester (1-8 regular, 9 Passed Out / Arrear).",
+      "type": "object",
+      "properties": {
+        "deptCode": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 24
+        },
+        "semester": {
+          "type": "number"
+        },
+        "rollNumber": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 50
+        },
+        "studentName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "passedOutYear": {
+          "type": "string",
+          "maxLength": 20
+        },
+        "updatedBy": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["deptCode", "semester", "rollNumber", "updatedBy", "updatedAt"]
+    },
+    "SeatingAllocation": {
+      "title": "SeatingAllocation",
+      "description": "Generated Anna University examination room seating sheet and metadata.",
+      "type": "object",
+      "properties": {
+        "examMonthYear": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "examDate": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 30
+        },
+        "examSession": {
+          "type": "string",
+          "enum": ["FN", "AN"],
+          "maxLength": 10
+        },
+        "examType": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "examTime": {
+          "type": "string",
+          "maxLength": 50
+        },
+        "roomListInput": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "rooms": {
+          "type": "array",
+          "description": "Allocated room objects containing seat assignments."
+        },
+        "updatedBy": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["examMonthYear", "examDate", "examSession", "rooms", "updatedBy", "updatedAt"]
+    },
+    "ValuationDay": {
+      "title": "ValuationDay",
+      "description": "Central Valuation daily summary record.",
+      "type": "object",
+      "properties": {
+        "date": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 30
+        },
+        "totalTarget": {
+          "type": "number"
+        },
+        "completed": {
+          "type": "number"
+        },
+        "status": {
+          "type": "string",
+          "maxLength": 50
+        },
+        "updatedBy": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["date", "completed", "updatedBy", "updatedAt"]
+    },
+    "ValuationRecord": {
+      "title": "ValuationRecord",
+      "description": "Individual faculty script evaluation record.",
+      "type": "object",
+      "properties": {
+        "staffName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "college": {
+          "type": "string",
+          "maxLength": 20
+        },
+        "subject": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 150
+        },
+        "paperCount": {
+          "type": "number"
+        },
+        "session": {
+          "type": "string",
+          "maxLength": 50
+        },
+        "updatedBy": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["staffName", "subject", "paperCount", "updatedBy", "updatedAt"]
+    },
+    "HallAllocation": {
+      "title": "HallAllocation",
+      "description": "Examination hall capacity and building directory entry.",
+      "type": "object",
+      "properties": {
+        "hallName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "building": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "capacity": {
+          "type": "number"
+        },
+        "updatedBy": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["hallName", "capacity", "updatedBy", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/admins/{adminId}": {
+      "schema": { "$ref": "#/entities/AdminUser" },
+      "description": "Authorized admin accounts for role-based access control."
+    },
+    "/seating_departments/{deptId}": {
+      "schema": { "$ref": "#/entities/SeatingDepartment" },
+      "description": "Live departments managed in the Student Seating Portal."
+    },
+    "/seating_students/{studentId}": {
+      "schema": { "$ref": "#/entities/SeatingStudent" },
+      "description": "Live enrolled student roll numbers per department and semester."
+    },
+    "/seating_allocations/{allocationId}": {
+      "schema": { "$ref": "#/entities/SeatingAllocation" },
+      "description": "Published Anna University seating arrangement allocations."
+    },
+    "/valuation_days/{dayId}": {
+      "schema": { "$ref": "#/entities/ValuationDay" },
+      "description": "Central valuation daily summary documents."
+    },
+    "/valuation_records/{recordId}": {
+      "schema": { "$ref": "#/entities/ValuationRecord" },
+      "description": "Central valuation faculty bundle records."
+    },
+    "/hall_allocations/{hallId}": {
+      "schema": { "$ref": "#/entities/HallAllocation" },
+      "description": "Examination hall allocation directory."
+    }
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "ValuaTrack - Central Valuation & Faculty Progress Portal",
+  "description": "Comprehensive Central Valuation Portal for Jaya Group of Engineering Colleges with real-time Google account login, live subject-wise evaluation tracking, examiner attendance, and instant PDF, Excel, and Word report exports.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
