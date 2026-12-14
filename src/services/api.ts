@@ -280,11 +280,133 @@ export async function deleteValuationRecord(date: string, recordId: string): Pro
   }
 }
 
+// --- Seating Arrangement Auth (In-Memory Bearer Session — never stored in localStorage/sessionStorage) ---
+
+let seatingAuthToken: string | null = null;
+const seatingUnauthorizedListeners = new Set<() => void>();
+
+export function setSeatingAuthToken(token: string | null): void {
+  seatingAuthToken = token && token.trim() ? token.trim() : null;
+}
+
+export function getSeatingAuthToken(): string | null {
+  return seatingAuthToken;
+}
+
+export function subscribeSeatingUnauthorized(listener: () => void): () => void {
+  seatingUnauthorizedListeners.add(listener);
+  return () => {
+    seatingUnauthorizedListeners.delete(listener);
+  };
+}
+
+function buildSeatingHeaders(includeJson = false): Record<string, string> {
+  const headers: Record<string, string> = {};
+  if (includeJson) {
+    headers['Content-Type'] = 'application/json';
+  }
+  if (seatingAuthToken) {
+    headers['Authorization'] = `Bearer ${seatingAuthToken}`;
+  }
+  return headers;
+}
+
+function handleSeatingAuthFailure(res: Response): boolean {
+  if (res.status === 401) {
+    seatingAuthToken = null;
+    for (const listener of seatingUnauthorizedListeners) {
+      try {
+        listener();
+      } catch {}
+    }
+    return true;
+  }
+  return false;
+}
+
+export async function fetchSeatingAuthStatus(): Promise<{
+  configured: boolean;
+  source: 'env' | 'db' | 'none';
+}> {
+  try {
+    const res = await fetch(`${BASE_URL}/api/seating/auth/status`, { cache: 'no-store' });
+    const data = await res.json();
+    if (data && typeof data.configured === 'boolean') {
+      return {
+        configured: data.configured,
+        source: data.source === 'env' || data.source === 'db' ? data.source : 'none',
+      };
+    }
+  } catch (err) {
+    console.warn('Seating auth status error:', err);
+  }
+  return { configured: true, source: 'none' };
+}
+
+export async function setupSeatingAdmin(
+  id: string,
+  password: string
+): Promise<{ success: boolean; token?: string; adminId?: string; message?: string }> {
+  try {
+    const res = await fetch(`${BASE_URL}/api/seating/auth/setup`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id, password }),
+    });
+    const data = await res.json();
+    if (data.success && data.token) {
+      setSeatingAuthToken(data.token);
+    }
+    return data;
+  } catch {
+    return { success: false, message: 'Unable to reach server. Please try again.' };
+  }
+}
+
+export async function loginSeatingAdmin(
+  id: string,
+  password: string
+): Promise<{ success: boolean; token?: string; adminId?: string; needsSetup?: boolean; message?: string }> {
+  try {
+    const res = await fetch(`${BASE_URL}/api/seating/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id, password }),
+    });
+    const data = await res.json();
+    if (data.success && data.token) {
+      setSeatingAuthToken(data.token);
+    }
+    return data;
+  } catch {
+    return { success: false, message: 'Authentication error. Please check your connection.' };
+  }
+}
+
+export async function logoutSeatingAdmin(): Promise<void> {
+  try {
+    if (seatingAuthToken) {
+      await fetch(`${BASE_URL}/api/seating/auth/logout`, {
+        method: 'POST',
+        headers: buildSeatingHeaders(false),
+      });
+    }
+  } catch {
+    // Clear local in-memory token regardless of network error
+  } finally {
+    setSeatingAuthToken(null);
+  }
+}
+
 // --- Seating Arrangement Live Backend API ---
 
 export async function fetchSeatingState(): Promise<SeatingBackendState | null> {
   try {
-    const res = await fetch(`${BASE_URL}/api/seating/state`, { cache: 'no-store' });
+    const res = await fetch(`${BASE_URL}/api/seating/state`, {
+      cache: 'no-store',
+      headers: buildSeatingHeaders(false),
+    });
+    if (handleSeatingAuthFailure(res)) return null;
     const data = await res.json();
     if (data.success && data.state) {
       return data.state;
@@ -303,9 +425,10 @@ export async function createSeatingDepartmentApi(dept: {
   try {
     const res = await fetch(`${BASE_URL}/api/seating/departments`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: buildSeatingHeaders(true),
       body: JSON.stringify(dept),
     });
+    if (handleSeatingAuthFailure(res)) return { success: false, error: 'Session expired. Please sign in again.' };
     return await res.json();
   } catch (err: any) {
     return { success: false, error: err?.message || 'Failed to fetch' };
@@ -319,9 +442,10 @@ export async function updateSeatingDepartmentApi(
   try {
     const res = await fetch(`${BASE_URL}/api/seating/departments/${encodeURIComponent(id)}`, {
       method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
+      headers: buildSeatingHeaders(true),
       body: JSON.stringify(dept),
     });
+    if (handleSeatingAuthFailure(res)) return { success: false, error: 'Session expired. Please sign in again.' };
     return await res.json();
   } catch (err: any) {
     return { success: false, error: err?.message || 'Failed to fetch' };
@@ -334,7 +458,9 @@ export async function deleteSeatingDepartmentApi(
   try {
     const res = await fetch(`${BASE_URL}/api/seating/departments/${encodeURIComponent(id)}`, {
       method: 'DELETE',
+      headers: buildSeatingHeaders(false),
     });
+    if (handleSeatingAuthFailure(res)) return { success: false, error: 'Session expired. Please sign in again.' };
     return await res.json();
   } catch (err: any) {
     return { success: false, error: err?.message || 'Failed to fetch' };
@@ -354,9 +480,10 @@ export async function addSeatingStudentsApi(
   try {
     const res = await fetch(`${BASE_URL}/api/seating/students`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: buildSeatingHeaders(true),
       body: JSON.stringify({ students }),
     });
+    if (handleSeatingAuthFailure(res)) return { success: false, error: 'Session expired. Please sign in again.' };
     return await res.json();
   } catch (err: any) {
     return { success: false, error: err?.message || 'Failed to fetch' };
@@ -370,9 +497,10 @@ export async function updateSeatingStudentApi(
   try {
     const res = await fetch(`${BASE_URL}/api/seating/students/${encodeURIComponent(id)}`, {
       method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
+      headers: buildSeatingHeaders(true),
       body: JSON.stringify(data),
     });
+    if (handleSeatingAuthFailure(res)) return { success: false, error: 'Session expired. Please sign in again.' };
     return await res.json();
   } catch (err: any) {
     return { success: false, error: err?.message || 'Failed to fetch' };
@@ -385,7 +513,9 @@ export async function deleteSeatingStudentApi(
   try {
     const res = await fetch(`${BASE_URL}/api/seating/students/${encodeURIComponent(id)}`, {
       method: 'DELETE',
+      headers: buildSeatingHeaders(false),
     });
+    if (handleSeatingAuthFailure(res)) return { success: false, error: 'Session expired. Please sign in again.' };
     return await res.json();
   } catch (err: any) {
     return { success: false, error: err?.message || 'Failed to fetch' };
@@ -402,7 +532,9 @@ export async function clearSeatingStudentsApi(
         : `deptCode=${encodeURIComponent(params.deptCode)}&semester=${encodeURIComponent(String(params.semester))}`;
     const res = await fetch(`${BASE_URL}/api/seating/students?${query}`, {
       method: 'DELETE',
+      headers: buildSeatingHeaders(false),
     });
+    if (handleSeatingAuthFailure(res)) return { success: false, error: 'Session expired. Please sign in again.' };
     return await res.json();
   } catch (err: any) {
     return { success: false, error: err?.message || 'Failed to fetch' };
@@ -415,9 +547,10 @@ export async function saveSeatingAllocationsApi(
   try {
     const res = await fetch(`${BASE_URL}/api/seating/allocations`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: buildSeatingHeaders(true),
       body: JSON.stringify(allocation),
     });
+    if (handleSeatingAuthFailure(res)) return { success: false, error: 'Session expired. Please sign in again.' };
     return await res.json();
   } catch (err: any) {
     return { success: false, error: err?.message || 'Failed to fetch' };
@@ -430,9 +563,10 @@ export async function syncSeatingStateApi(
   try {
     const res = await fetch(`${BASE_URL}/api/seating/sync`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: buildSeatingHeaders(true),
       body: JSON.stringify(state),
     });
+    if (handleSeatingAuthFailure(res)) return { success: false, error: 'Session expired. Please sign in again.' };
     return await res.json();
   } catch (err: any) {
     return { success: false, error: err?.message || 'Failed to fetch' };

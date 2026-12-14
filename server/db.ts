@@ -4,6 +4,7 @@
  */
 
 import { DatabaseSync } from 'node:sqlite';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -138,6 +139,15 @@ db.exec(`
     exam_time TEXT NOT NULL,
     room_list_input TEXT NOT NULL,
     rooms_json TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS seating_auth (
+    id TEXT PRIMARY KEY,
+    login_id TEXT NOT NULL,
+    password_salt TEXT NOT NULL,
+    password_hash TEXT NOT NULL,
+    created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
   );
 `);
@@ -797,3 +807,85 @@ export function syncSeatingStateInDb(payload: {
 
   return getSeatingStateFromDb();
 }
+
+// --- Seating Portal Authentication DB Operations (scrypt salted password hashing) ---
+
+export interface SeatingAuthRecord {
+  loginId: string;
+  passwordSalt: string;
+  passwordHash: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export function hashPasswordScrypt(password: string, saltHex?: string): { salt: string; hash: string } {
+  const salt = saltHex || crypto.randomBytes(16).toString('hex');
+  const derived = crypto.scryptSync(password, salt, 64).toString('hex');
+  return { salt, hash: derived };
+}
+
+export function verifyPasswordScrypt(password: string, salt: string, expectedHashHex: string): boolean {
+  try {
+    const derivedBuf = crypto.scryptSync(password, salt, 64);
+    const expectedBuf = Buffer.from(expectedHashHex, 'hex');
+    if (derivedBuf.length !== expectedBuf.length) return false;
+    return crypto.timingSafeEqual(derivedBuf, expectedBuf);
+  } catch {
+    return false;
+  }
+}
+
+export function getSeatingAuthRecordFromDb(): SeatingAuthRecord | null {
+  const row = db
+    .prepare(
+      'SELECT login_id, password_salt, password_hash, created_at, updated_at FROM seating_auth WHERE id = ?'
+    )
+    .get('primary') as
+    | {
+        login_id: string;
+        password_salt: string;
+        password_hash: string;
+        created_at: string;
+        updated_at: string;
+      }
+    | undefined;
+
+  if (!row) return null;
+  return {
+    loginId: row.login_id,
+    passwordSalt: row.password_salt,
+    passwordHash: row.password_hash,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+export function claimSeatingAdminInDb(
+  loginId: string,
+  password: string
+): { ok: true; loginId: string } | { ok: false; status: number; error: string } {
+  const cleanId = String(loginId || '').trim().toLowerCase().slice(0, 80);
+  const cleanPass = String(password || '');
+
+  if (cleanId.length < 3) {
+    return { ok: false, status: 400, error: 'Seating ID must be at least 3 characters.' };
+  }
+  if (cleanPass.length < 6) {
+    return { ok: false, status: 400, error: 'Password must be at least 6 characters.' };
+  }
+
+  return runInTransaction(() => {
+    const existing = db.prepare('SELECT id FROM seating_auth WHERE id = ?').get('primary');
+    if (existing) {
+      return { ok: false, status: 409, error: 'Seating portal credentials are already configured.' };
+    }
+    const { salt, hash } = hashPasswordScrypt(cleanPass);
+    const now = new Date().toISOString();
+    db.prepare(
+      `INSERT INTO seating_auth (id, login_id, password_salt, password_hash, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?)`
+    ).run('primary', cleanId, salt, hash, now, now);
+    return { ok: true, loginId: cleanId };
+  });
+}
+
