@@ -20,8 +20,28 @@ import {
 } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 
-const app = !getApps().length ? initializeApp(firebaseConfig) : getApps()[0];
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+const env = import.meta.env;
+const hasCustomFirebaseEnv = Boolean(env.VITE_FIREBASE_API_KEY && env.VITE_FIREBASE_PROJECT_ID);
+
+const resolvedFirebaseConfig = hasCustomFirebaseEnv
+  ? {
+      apiKey: env.VITE_FIREBASE_API_KEY,
+      authDomain: env.VITE_FIREBASE_AUTH_DOMAIN || `${env.VITE_FIREBASE_PROJECT_ID}.firebaseapp.com`,
+      projectId: env.VITE_FIREBASE_PROJECT_ID,
+      storageBucket: env.VITE_FIREBASE_STORAGE_BUCKET || `${env.VITE_FIREBASE_PROJECT_ID}.firebasestorage.app`,
+      messagingSenderId: env.VITE_FIREBASE_MESSAGING_SENDER_ID || '',
+      appId: env.VITE_FIREBASE_APP_ID || '',
+      firestoreDatabaseId: env.VITE_FIREBASE_DATABASE_ID || '(default)',
+    }
+  : firebaseConfig;
+
+export const activeFirebaseProjectId = resolvedFirebaseConfig.projectId;
+export const firebaseAuthSettingsUrl = `https://console.firebase.google.com/project/${resolvedFirebaseConfig.projectId}/authentication/settings`;
+
+const app = !getApps().length ? initializeApp(resolvedFirebaseConfig) : getApps()[0];
+export const db = resolvedFirebaseConfig.firestoreDatabaseId
+  ? getFirestore(app, resolvedFirebaseConfig.firestoreDatabaseId)
+  : getFirestore(app);
 export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
@@ -104,6 +124,7 @@ export interface GoogleSignInResult {
   success: boolean;
   user?: User;
   cancelled?: boolean;
+  unauthorizedDomain?: string;
   message?: string;
 }
 
@@ -143,9 +164,13 @@ export async function signInWithGoogle(): Promise<GoogleSignInResult> {
         };
       }
       if (code === 'auth/unauthorized-domain') {
+        const currentHost = typeof window !== 'undefined' ? window.location.hostname : '';
         return {
           success: false,
-          message: 'This domain is not authorized for Google Sign-In in Firebase.',
+          unauthorizedDomain: currentHost || undefined,
+          message: currentHost
+            ? `Domain "${currentHost}" is not authorized in Firebase Auth (project: ${activeFirebaseProjectId}). Add "${currentHost}" under Firebase Console → Authentication → Settings → Authorized domains.`
+            : `This domain is not authorized for Google Sign-In in Firebase (project: ${activeFirebaseProjectId}).`,
         };
       }
       console.warn('Google Sign-In failed:', code || err?.message || err);

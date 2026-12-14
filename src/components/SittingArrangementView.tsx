@@ -34,6 +34,7 @@ import {
   subscribeFirebaseAuth,
   subscribeSeatingFirestore,
   sanitizeFirestoreId,
+  firebaseAuthSettingsUrl,
   saveSeatingDeptToFirestore,
   saveSeatingDeptsBatchToFirestore,
   deleteSeatingDeptFromFirestore,
@@ -801,6 +802,7 @@ export const SittingArrangementView: React.FC<SittingArrangementViewProps> = ({
   const [isConnectingFirebase, setIsConnectingFirebase] = useState(false);
   const [firebaseDbError, setFirebaseDbError] = useState('');
   const [firebasePermissionDenied, setFirebasePermissionDenied] = useState(false);
+  const [unauthorizedHost, setUnauthorizedHost] = useState('');
 
   // Admin management state (hydrated from local backup immediately so reloads never flash empty)
   const [activeAdminTab, setActiveAdminTab] = useState<'depts' | 'generate'>('generate');
@@ -1224,9 +1226,13 @@ export const SittingArrangementView: React.FC<SittingArrangementViewProps> = ({
     setIsConnectingFirebase(true);
     setFirebaseDbError('');
     setFirebasePermissionDenied(false);
+    setUnauthorizedHost('');
     try {
       const res = await signInWithGoogle();
       if (!res.success) {
+        if (res.unauthorizedDomain) {
+          setUnauthorizedHost(res.unauthorizedDomain);
+        }
         if (!res.cancelled || res.message) {
           setFirebaseDbError(res.message || 'Firebase Google sign-in failed.');
         }
@@ -3191,9 +3197,31 @@ export const SittingArrangementView: React.FC<SittingArrangementViewProps> = ({
           </div>
 
           {firebaseDbError && (
-            <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl text-xs text-rose-700 flex items-start gap-2 text-left">
-              <AlertCircle className="w-4 h-4 text-rose-600 flex-shrink-0 mt-0.5" />
-              <span className="font-medium leading-snug">{firebaseDbError}</span>
+            <div className="p-3.5 bg-rose-50 border border-rose-200 rounded-xl text-xs text-rose-800 space-y-2 text-left">
+              <div className="flex items-start gap-2">
+                <AlertCircle className="w-4 h-4 text-rose-600 flex-shrink-0 mt-0.5" />
+                <span className="font-medium leading-snug">{firebaseDbError}</span>
+              </div>
+              {unauthorizedHost && (
+                <div className="pl-6 space-y-1.5 text-[11px] text-rose-900">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="font-semibold">Domain to add:</span>
+                    <code className="px-2 py-0.5 bg-white border border-rose-200 rounded font-mono font-bold select-all">
+                      {unauthorizedHost}
+                    </code>
+                  </div>
+                  <div>
+                    <a
+                      href={firebaseAuthSettingsUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 font-bold text-blue-700 hover:text-blue-900 underline"
+                    >
+                      Open Firebase Authorized Domains Settings
+                    </a>
+                  </div>
+                </div>
+              )}
             </div>
           )}
 
