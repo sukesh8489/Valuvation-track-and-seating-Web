@@ -16,6 +16,16 @@ import {
   getValuationDaysFromDb,
   upsertValuationDayInDb,
   deleteValuationDayFromDb,
+  getSeatingStateFromDb,
+  createSeatingDepartmentInDb,
+  updateSeatingDepartmentInDb,
+  deleteSeatingDepartmentInDb,
+  addSeatingStudentsInDb,
+  updateSeatingStudentInDb,
+  deleteSeatingStudentInDb,
+  clearSeatingStudentsInDb,
+  saveSeatingAllocationInDb,
+  syncSeatingStateInDb,
 } from './server/db.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -334,7 +344,106 @@ app.delete('/api/valuation/record/:date/:recordId', (req: Request, res: Response
   res.json({ success: true });
 });
 
+// 5. Direct Seating Arrangement Endpoints (SQLite Project Database — No Login Gate)
+app.get('/api/seating/state', (_req: Request, res: Response) => {
+  res.json({ success: true, state: getSeatingStateFromDb() });
+});
 
+app.post('/api/seating/departments', (req: Request, res: Response) => {
+  const { id, code, name } = req.body || {};
+  const result = createSeatingDepartmentInDb({ id, code, name });
+  if (!result.ok) {
+    return res.status(result.status).json({ success: false, error: result.error });
+  }
+  broadcastUpdate('SEATING_UPDATED', { action: 'department_added', department: result.department });
+  res.json({ success: true, department: result.department });
+});
+
+app.put('/api/seating/departments/:id', (req: Request, res: Response) => {
+  const { id } = req.params;
+  const { code, name } = req.body || {};
+  const result = updateSeatingDepartmentInDb(id, { code, name });
+  if (!result.ok) {
+    return res.status(result.status).json({ success: false, error: result.error });
+  }
+  broadcastUpdate('SEATING_UPDATED', { action: 'department_updated', department: result.department });
+  res.json({ success: true, department: result.department });
+});
+
+app.delete('/api/seating/departments/:id', (req: Request, res: Response) => {
+  const { id } = req.params;
+  const { deletedId } = deleteSeatingDepartmentInDb(id);
+  broadcastUpdate('SEATING_UPDATED', { action: 'department_deleted', id: deletedId || id });
+  res.json({ success: true, deletedId });
+});
+
+app.post('/api/seating/students', (req: Request, res: Response) => {
+  const incoming = Array.isArray(req.body?.students) ? req.body.students : [];
+  const added = addSeatingStudentsInDb(incoming);
+  if (added.length > 0) {
+    broadcastUpdate('SEATING_UPDATED', { action: 'students_added', count: added.length });
+  }
+  res.json({ success: true, added });
+});
+
+app.put('/api/seating/students/:id', (req: Request, res: Response) => {
+  const { id } = req.params;
+  const { rollNumber, studentName, passedOutYear } = req.body || {};
+  const result = updateSeatingStudentInDb(id, { rollNumber, studentName, passedOutYear });
+  if (!result.ok) {
+    return res.status(result.status).json({ success: false, error: result.error });
+  }
+  broadcastUpdate('SEATING_UPDATED', { action: 'student_updated', student: result.student });
+  res.json({ success: true, student: result.student });
+});
+
+app.delete('/api/seating/students/:id', (req: Request, res: Response) => {
+  const { id } = req.params;
+  deleteSeatingStudentInDb(id);
+  broadcastUpdate('SEATING_UPDATED', { action: 'student_deleted', id });
+  res.json({ success: true });
+});
+
+app.delete('/api/seating/students', (req: Request, res: Response) => {
+  const all = req.query.all === 'true';
+  if (all) {
+    clearSeatingStudentsInDb({ all: true });
+    broadcastUpdate('SEATING_UPDATED', { action: 'students_cleared_all' });
+    return res.json({ success: true });
+  }
+  const deptCode = String(req.query.deptCode || '').trim().toUpperCase();
+  const semester = Number(req.query.semester);
+  if (!deptCode || !Number.isInteger(semester) || semester < 1 || semester > 9) {
+    return res.status(400).json({ success: false, error: 'Valid deptCode and semester are required' });
+  }
+  clearSeatingStudentsInDb({ deptCode, semester });
+  broadcastUpdate('SEATING_UPDATED', { action: 'students_cleared_semester', deptCode, semester });
+  res.json({ success: true });
+});
+
+app.post('/api/seating/allocations', (req: Request, res: Response) => {
+  const { examMonthYear, examDate, examSession, examType, examTime, roomListInput, rooms } = req.body || {};
+  if (!examMonthYear || !examDate || !Array.isArray(rooms)) {
+    return res.status(400).json({ success: false, error: 'Valid allocation payload is required' });
+  }
+  const saved = saveSeatingAllocationInDb({
+    examMonthYear,
+    examDate,
+    examSession: examSession === 'FN' ? 'FN' : 'AN',
+    examType,
+    examTime,
+    roomListInput,
+    rooms,
+  });
+  broadcastUpdate('SEATING_UPDATED', { action: 'allocations_saved' });
+  res.json({ success: true, allocations: saved });
+});
+
+app.post('/api/seating/sync', (req: Request, res: Response) => {
+  const state = syncSeatingStateInDb(req.body || {});
+  broadcastUpdate('SEATING_UPDATED', { action: 'state_synced' });
+  res.json({ success: true, state });
+});
 
 // Vite Middleware for Frontend Serving
 async function startServer() {

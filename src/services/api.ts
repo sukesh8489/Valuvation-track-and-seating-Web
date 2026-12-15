@@ -329,3 +329,159 @@ export function subscribeToRealtimeEvents(
     eventSource?.close();
   };
 }
+
+// Direct Seating Arrangement API helpers (gracefully no-op on static deployments without Express)
+export async function fetchSeatingState(): Promise<SeatingBackendState | null> {
+  try {
+    const res = await fetch(`${BASE_URL}/api/seating/state`);
+    if (!res.ok) return null;
+    const data = await res.json();
+    if (data?.success && data?.state) {
+      return data.state as SeatingBackendState;
+    }
+  } catch {}
+  return null;
+}
+
+export async function createSeatingDepartmentApi(dept: {
+  id?: string;
+  code: string;
+  name: string;
+}): Promise<SeatingDepartmentDto | null> {
+  try {
+    const res = await fetch(`${BASE_URL}/api/seating/departments`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(dept),
+    });
+    if (!res.ok) return null;
+    const data = await res.json();
+    if (data?.success && data?.department) return data.department;
+  } catch {}
+  return null;
+}
+
+export async function updateSeatingDepartmentApi(
+  id: string,
+  dept: { code: string; name: string }
+): Promise<SeatingDepartmentDto | null> {
+  try {
+    const res = await fetch(`${BASE_URL}/api/seating/departments/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(dept),
+    });
+    if (!res.ok) return null;
+    const data = await res.json();
+    if (data?.success && data?.department) return data.department;
+  } catch {}
+  return null;
+}
+
+export async function deleteSeatingDepartmentApi(id: string): Promise<boolean> {
+  try {
+    const res = await fetch(`${BASE_URL}/api/seating/departments/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+export async function addSeatingStudentsApi(
+  students: (Omit<SeatingStudentDto, 'id'> & { id?: string })[]
+): Promise<SeatingStudentDto[] | null> {
+  try {
+    const res = await fetch(`${BASE_URL}/api/seating/students`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ students }),
+    });
+    if (!res.ok) return null;
+    const data = await res.json();
+    if (data?.success && Array.isArray(data?.added)) return data.added;
+  } catch {}
+  return null;
+}
+
+export async function updateSeatingStudentApi(
+  id: string,
+  input: { rollNumber?: string; studentName?: string; passedOutYear?: string }
+): Promise<SeatingStudentDto | null> {
+  try {
+    const res = await fetch(`${BASE_URL}/api/seating/students/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(input),
+    });
+    if (!res.ok) return null;
+    const data = await res.json();
+    if (data?.success && data?.student) return data.student;
+  } catch {}
+  return null;
+}
+
+export async function deleteSeatingStudentApi(id: string): Promise<boolean> {
+  try {
+    const res = await fetch(`${BASE_URL}/api/seating/students/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+export async function clearSeatingStudentsApi(
+  params: { all: true } | { deptCode: string; semester: number }
+): Promise<boolean> {
+  try {
+    const query =
+      'all' in params
+        ? 'all=true'
+        : `deptCode=${encodeURIComponent(params.deptCode)}&semester=${encodeURIComponent(String(params.semester))}`;
+    const res = await fetch(`${BASE_URL}/api/seating/students?${query}`, {
+      method: 'DELETE',
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+export async function saveSeatingAllocationsApi(
+  payload: SeatingAllocationStateDto
+): Promise<boolean> {
+  try {
+    const res = await fetch(`${BASE_URL}/api/seating/allocations`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+export async function syncSeatingStateApi(payload: {
+  departments?: SeatingDepartmentDto[];
+  students?: SeatingStudentDto[];
+  allocations?: SeatingAllocationStateDto | null;
+  merge?: boolean;
+  explicitClear?: boolean;
+}): Promise<SeatingBackendState | null> {
+  try {
+    const res = await fetch(`${BASE_URL}/api/seating/sync`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) return null;
+    const data = await res.json();
+    if (data?.success && data?.state) return data.state as SeatingBackendState;
+  } catch {}
+  return null;
+}
+

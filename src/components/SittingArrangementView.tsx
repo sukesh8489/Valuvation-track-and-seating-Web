@@ -18,8 +18,6 @@ import {
   FileText,
   Download,
   CheckCircle2,
-  Database,
-  LogOut,
 } from 'lucide-react';
 import { User as FirebaseUser } from 'firebase/auth';
 import jsPDF from 'jspdf';
@@ -29,14 +27,23 @@ const XLSX: typeof XLSXStyle =
   (XLSXStyle as unknown as { default?: typeof XLSXStyle }).default || XLSXStyle;
 import { CollegeLogo } from './Logos/CollegeLogo';
 import {
-  signInWithGoogle,
-  logoutFirebase,
+  fetchSeatingState,
+  createSeatingDepartmentApi,
+  updateSeatingDepartmentApi,
+  deleteSeatingDepartmentApi,
+  addSeatingStudentsApi,
+  updateSeatingStudentApi,
+  deleteSeatingStudentApi,
+  clearSeatingStudentsApi,
+  saveSeatingAllocationsApi,
+  syncSeatingStateApi,
+  subscribeToRealtimeEvents,
+} from '../services/api';
+import {
   subscribeFirebaseAuth,
   subscribeSeatingFirestore,
   sanitizeFirestoreId,
-  firebaseAuthSettingsUrl,
   saveSeatingDeptToFirestore,
-  saveSeatingDeptsBatchToFirestore,
   deleteSeatingDeptFromFirestore,
   saveSeatingStudentToFirestore,
   saveSeatingStudentsBatchToFirestore,
@@ -796,15 +803,10 @@ export const SittingArrangementView: React.FC<SittingArrangementViewProps> = ({
 }) => {
   const initialBackup = useRef<LocalSeatingBackup | null>(readLocalSeatingBackup());
 
-  // Direct Firebase Firestore database state
-  const [authReady, setAuthReady] = useState(false);
+  // Optional background Firebase session (never gates or prompts for login)
   const [firebaseUser, setFirebaseUser] = useState<FirebaseUser | null>(null);
-  const [isConnectingFirebase, setIsConnectingFirebase] = useState(false);
-  const [firebaseDbError, setFirebaseDbError] = useState('');
-  const [firebasePermissionDenied, setFirebasePermissionDenied] = useState(false);
-  const [unauthorizedHost, setUnauthorizedHost] = useState('');
 
-  // Admin management state (hydrated from local backup immediately so reloads never flash empty)
+  // Admin management state (hydrated immediately so Seating Arrangement opens directly)
   const [activeAdminTab, setActiveAdminTab] = useState<'depts' | 'generate'>('generate');
   const [departments, setDepartments] = useState<SeatingDepartment[]>(() =>
     initialBackup.current?.departments && initialBackup.current.departments.length > 0
@@ -913,7 +915,7 @@ export const SittingArrangementView: React.FC<SittingArrangementViewProps> = ({
     });
   }, []);
 
-  // Continuously mirror authoritative Firebase state into local cache for fast initial paint
+  // Continuously persist seating state into local browser storage
   useEffect(() => {
     if (!hasHydratedRef.current) return;
     writeLocalSeatingBackup({
@@ -934,27 +936,6 @@ export const SittingArrangementView: React.FC<SittingArrangementViewProps> = ({
     });
   }, [departments, students, generatedRooms, examMonthYear, examDate, examSession, examType, examTime, roomListInput]);
 
-  const handleFirebaseWriteError = useCallback((err: unknown) => {
-    const msg = err instanceof Error ? err.message : String(err || '');
-    const lower = msg.toLowerCase();
-    if (lower.includes('quota exceeded')) {
-      setFirebasePermissionDenied(false);
-      setFirebaseDbError(
-        'Firebase Firestore daily free-tier quota exceeded (resets at midnight Pacific). Please try again after reset or upgrade the Firestore plan.'
-      );
-      return;
-    }
-    if (lower.includes('permission') || lower.includes('insufficient')) {
-      setFirebasePermissionDenied(true);
-      setFirebaseDbError(
-        'Access denied by Firebase security rules. Please sign in with the authorized admin Google account.'
-      );
-      return;
-    }
-    setFirebasePermissionDenied(false);
-    setFirebaseDbError('Unable to save to Firebase database. Please check your connection and try again.');
-  }, []);
-
   const persistAllocationNow = useCallback(
     async (payload: {
       examMonthYear: string;
@@ -965,21 +946,16 @@ export const SittingArrangementView: React.FC<SittingArrangementViewProps> = ({
       roomListInput: string;
       rooms: RoomAllocationResult[];
     }) => {
-      if (!firebaseUserRef.current) return;
       const sig = JSON.stringify(payload);
       if (sig === lastSavedAllocSigRef.current) return;
       lastSavedAllocSigRef.current = sig;
       localAllocationEditUntilRef.current = Date.now() + 2500;
-      try {
-        await saveSeatingAllocationToFirestore(payload);
-        setFirebaseDbError('');
-        setFirebasePermissionDenied(false);
-      } catch (err) {
-        console.error('Error saving seating allocation to Firebase:', err);
-        handleFirebaseWriteError(err);
+      await saveSeatingAllocationsApi(payload);
+      if (firebaseUserRef.current) {
+        saveSeatingAllocationToFirestore(payload).catch(() => {});
       }
     },
-    [handleFirebaseWriteError]
+    []
   );
 
   const persistAllocationDebounced = useCallback(
@@ -1039,161 +1015,148 @@ export const SittingArrangementView: React.FC<SittingArrangementViewProps> = ({
     setPassedOutYearFilter('ALL');
   }, [selectedDeptCode, selectedSemester]);
 
-  // 1. Firebase Auth readiness listener
+  // 1. Direct project database hydration + live SSE sync (opens immediately with no login)
+  const applyBackendState = useCallback(
+    (state: {
+      departments: SeatingDepartment[];
+      students: SeatingStudent[];
+      allocations: {
+        examMonthYear: string;
+        examDate: string;
+        examSession: 'FN' | 'AN';
+        examType?: string;
+        examTime?: string;
+        roomListInput: string;
+        rooms: RoomAllocationResult[];
+      } | null;
+    }) => {
+      if (Array.isArray(state.departments) && state.departments.length > 0) {
+        setDepartments(sortDepartments(state.departments));
+      }
+      if (Array.isArray(state.students)) {
+        setStudents(state.students);
+      }
+      if (
+        state.allocations &&
+        Array.isArray(state.allocations.rooms) &&
+        state.allocations.rooms.length > 0 &&
+        Date.now() >= localAllocationEditUntilRef.current
+      ) {
+        setExamMonthYear(state.allocations.examMonthYear);
+        setExamDate(state.allocations.examDate);
+        setExamSession(state.allocations.examSession);
+        if (state.allocations.examType) setExamType(state.allocations.examType);
+        if (state.allocations.examTime) setExamTime(state.allocations.examTime);
+        if (state.allocations.roomListInput) setRoomListInput(state.allocations.roomListInput);
+        setGeneratedRooms(state.allocations.rooms);
+      }
+    },
+    [sortDepartments]
+  );
+
+  useEffect(() => {
+    let active = true;
+
+    const loadDirectState = async () => {
+      const backendState = await fetchSeatingState();
+      if (!active) return;
+
+      if (backendState) {
+        const backup = readLocalSeatingBackup();
+        const serverHasStudents = backendState.students.length > 0;
+        const serverHasAlloc =
+          Boolean(backendState.allocations && backendState.allocations.rooms.length > 0);
+        const backupHasExtra =
+          Boolean(backup?.students && backup.students.length > 0 && !serverHasStudents) ||
+          Boolean(
+            backup?.allocations &&
+              backup.allocations.rooms &&
+              backup.allocations.rooms.length > 0 &&
+              !serverHasAlloc
+          );
+
+        if (backupHasExtra && backup) {
+          const mergedDepts =
+            backup.departments && backup.departments.length > 0
+              ? backup.departments
+              : backendState.departments;
+          const mergedStudents =
+            !serverHasStudents && backup.students ? backup.students : backendState.students;
+          const mergedAlloc =
+            !serverHasAlloc && backup.allocations ? backup.allocations : backendState.allocations;
+
+          applyBackendState({
+            departments: mergedDepts,
+            students: mergedStudents,
+            allocations: mergedAlloc,
+          });
+          syncSeatingStateApi({
+            departments: mergedDepts,
+            students: mergedStudents,
+            allocations: mergedAlloc,
+            merge: true,
+          }).catch(() => {});
+        } else {
+          applyBackendState(backendState);
+        }
+      }
+      hasHydratedRef.current = true;
+    };
+
+    loadDirectState();
+
+    const unsubEvents = subscribeToRealtimeEvents(
+      (evt) => {
+        if (evt.type === 'SEATING_UPDATED') {
+          fetchSeatingState().then((fresh) => {
+            if (active && fresh) applyBackendState(fresh);
+          });
+        }
+      },
+      () => {
+        fetchSeatingState().then((fresh) => {
+          if (active && fresh) applyBackendState(fresh);
+        });
+      }
+    );
+
+    return () => {
+      active = false;
+      unsubEvents();
+    };
+  }, [applyBackendState]);
+
+  // 2. Quiet optional Firebase background sync ONLY if a user is already authenticated (never prompts or shows errors)
   useEffect(() => {
     const unsubAuth = subscribeFirebaseAuth((user) => {
       setFirebaseUser(user);
-      setAuthReady(true);
     });
     return () => unsubAuth();
   }, []);
 
-  // 2. Direct Firebase Firestore live subscription (with one-time non-destructive migration if Firestore starts empty)
   const firebaseUid = firebaseUser?.uid || null;
 
   useEffect(() => {
-    if (!authReady || !firebaseUid) return;
-
-    const MIGRATION_FLAG_KEY = 'valuatrack_firebase_migrated_v1';
-    const alreadyMigrated = (() => {
-      try {
-        return localStorage.getItem(MIGRATION_FLAG_KEY) === '1';
-      } catch {
-        return false;
-      }
-    })();
-    const markMigrated = () => {
-      try {
-        localStorage.setItem(MIGRATION_FLAG_KEY, '1');
-      } catch {}
-    };
-
-    let didInitialDeptSync = false;
-    let didInitialStudSync = false;
-    let didInitialAllocSync = false;
+    if (!firebaseUid) return;
 
     const unsubFirestore = subscribeSeatingFirestore({
       onDepartments: (cloudDepts, meta) => {
         if (meta.fromCache && cloudDepts.length === 0) return;
-
-        if (!didInitialDeptSync) {
-          didInitialDeptSync = true;
-          setFirebaseDbError('');
-          setFirebasePermissionDenied(false);
-
-          if (cloudDepts.length > 0) {
-            setDepartments(sortDepartments(cloudDepts));
-            hasHydratedRef.current = true;
-            markMigrated();
-            return;
-          }
-
-          // Firestore has no departments yet: seed once from local backup or defaults
-          const backup = alreadyMigrated ? null : readLocalSeatingBackup();
-          const seedDepts =
-            backup?.departments && backup.departments.length > 0
-              ? backup.departments
-              : DEFAULT_DEPARTMENTS;
-          setDepartments(sortDepartments(seedDepts));
+        if (cloudDepts.length > 0) {
+          setDepartments(sortDepartments(cloudDepts));
           hasHydratedRef.current = true;
-          saveSeatingDeptsBatchToFirestore(seedDepts)
-            .then(() => markMigrated())
-            .catch((err) => {
-              handleFirebaseWriteError(err);
-            });
-          return;
         }
-
-        setDepartments(sortDepartments(cloudDepts));
-        hasHydratedRef.current = true;
       },
       onStudents: (cloudStudents, meta) => {
         if (meta.fromCache && cloudStudents.length === 0) return;
-
-        if (!didInitialStudSync) {
-          didInitialStudSync = true;
-          setFirebaseDbError('');
-          setFirebasePermissionDenied(false);
-
-          if (cloudStudents.length > 0 || alreadyMigrated) {
-            setStudents(cloudStudents);
-            hasHydratedRef.current = true;
-            markMigrated();
-            return;
-          }
-
-          // One-time migration if Firestore starts empty and local backup has students
-          const backup = readLocalSeatingBackup();
-          const legacyStudents =
-            backup?.students && backup.students.length > 0 ? backup.students : [];
-
-          if (legacyStudents.length > 0) {
-            setStudents(legacyStudents);
-            hasHydratedRef.current = true;
-            saveSeatingStudentsBatchToFirestore(legacyStudents)
-              .then(() => markMigrated())
-              .catch((err) => {
-                handleFirebaseWriteError(err);
-              });
-          } else {
-            setStudents([]);
-            hasHydratedRef.current = true;
-            markMigrated();
-          }
-          return;
+        if (cloudStudents.length > 0) {
+          setStudents(cloudStudents);
+          hasHydratedRef.current = true;
         }
-
-        setStudents(cloudStudents);
-        hasHydratedRef.current = true;
       },
       onAllocation: (cloudAlloc, meta) => {
         if (meta.fromCache && !cloudAlloc) return;
         if (Date.now() < localAllocationEditUntilRef.current) return;
-
-        if (!didInitialAllocSync) {
-          didInitialAllocSync = true;
-          if (cloudAlloc && cloudAlloc.rooms.length > 0) {
-            setExamMonthYear(cloudAlloc.examMonthYear);
-            setExamDate(cloudAlloc.examDate);
-            setExamSession(cloudAlloc.examSession);
-            if (cloudAlloc.examType) setExamType(cloudAlloc.examType);
-            if (cloudAlloc.examTime) setExamTime(cloudAlloc.examTime);
-            if (cloudAlloc.roomListInput) setRoomListInput(cloudAlloc.roomListInput);
-            setGeneratedRooms(cloudAlloc.rooms);
-            hasHydratedRef.current = true;
-            markMigrated();
-            return;
-          }
-
-          if (alreadyMigrated) {
-            hasHydratedRef.current = true;
-            return;
-          }
-
-          const backup = readLocalSeatingBackup();
-          const legacyAlloc =
-            backup?.allocations && backup.allocations.rooms && backup.allocations.rooms.length > 0
-              ? backup.allocations
-              : null;
-
-          if (legacyAlloc && legacyAlloc.rooms.length > 0) {
-            setExamMonthYear(legacyAlloc.examMonthYear);
-            setExamDate(legacyAlloc.examDate);
-            setExamSession(legacyAlloc.examSession);
-            if (legacyAlloc.examType) setExamType(legacyAlloc.examType);
-            if (legacyAlloc.examTime) setExamTime(legacyAlloc.examTime);
-            if (legacyAlloc.roomListInput) setRoomListInput(legacyAlloc.roomListInput);
-            setGeneratedRooms(legacyAlloc.rooms);
-            saveSeatingAllocationToFirestore(legacyAlloc)
-              .then(() => markMigrated())
-              .catch((err) => {
-                handleFirebaseWriteError(err);
-              });
-          }
-          hasHydratedRef.current = true;
-          return;
-        }
-
         if (cloudAlloc && cloudAlloc.rooms.length > 0) {
           setExamMonthYear(cloudAlloc.examMonthYear);
           setExamDate(cloudAlloc.examDate);
@@ -1202,17 +1165,18 @@ export const SittingArrangementView: React.FC<SittingArrangementViewProps> = ({
           if (cloudAlloc.examTime) setExamTime(cloudAlloc.examTime);
           if (cloudAlloc.roomListInput) setRoomListInput(cloudAlloc.roomListInput);
           setGeneratedRooms(cloudAlloc.rooms);
+          hasHydratedRef.current = true;
         }
       },
-      onError: (err) => {
-        handleFirebaseWriteError(err);
+      onError: () => {
+        // Silently ignore background Firebase errors; direct local + project DB stays active
       },
     });
 
     return () => {
       unsubFirestore();
     };
-  }, [authReady, firebaseUid, handleFirebaseWriteError, sortDepartments]);
+  }, [firebaseUid, sortDepartments]);
 
   const showTempFeedback = (msg: string) => {
     setActionFeedback(msg);
@@ -1221,135 +1185,110 @@ export const SittingArrangementView: React.FC<SittingArrangementViewProps> = ({
     }, 3500);
   };
 
-  const handleFirebaseSignIn = async () => {
-    if (isConnectingFirebase) return;
-    setIsConnectingFirebase(true);
-    setFirebaseDbError('');
-    setFirebasePermissionDenied(false);
-    setUnauthorizedHost('');
-    try {
-      const res = await signInWithGoogle();
-      if (!res.success) {
-        if (res.unauthorizedDomain) {
-          setUnauthorizedHost(res.unauthorizedDomain);
-        }
-        if (!res.cancelled || res.message) {
-          setFirebaseDbError(res.message || 'Firebase Google sign-in failed.');
-        }
-      }
-    } finally {
-      setIsConnectingFirebase(false);
-    }
-  };
-
-  const handleSwitchFirebaseAccount = async () => {
-    await logoutFirebase();
-    setFirebaseDbError('');
-    setFirebasePermissionDenied(false);
-    await handleFirebaseSignIn();
-  };
-
-  // Department actions (Stored directly in Firebase Firestore)
+  // Department actions (Direct persistence to project DB + local storage)
   const handleSaveDepartment = async (e: React.FormEvent) => {
     e.preventDefault();
     const code = deptCodeInput.trim().toUpperCase();
     const name = deptNameInput.trim();
     if (!code || !name) return;
 
-    try {
-      if (editingDept) {
-        const oldCode = editingDept.code.trim().toUpperCase();
-        const duplicate = departments.some(
-          (d) => d.id !== editingDept.id && d.code.trim().toUpperCase() === code
-        );
-        if (duplicate) {
-          setActionFeedback(`Department code "${code}" already exists.`);
-          return;
-        }
-
-        const updatedDept: SeatingDepartment = { id: editingDept.id, code, name };
-        await saveSeatingDeptToFirestore(updatedDept);
-
-        const nextDepts = sortDepartments(
-          departments.map((d) => (d.id === editingDept.id ? updatedDept : d))
-        );
-        setDepartments(nextDepts);
-
-        let nextStudents = students;
-        if (oldCode !== code) {
-          const affected: SeatingStudent[] = [];
-          nextStudents = students.map((s) => {
-            if (s.deptCode.trim().toUpperCase() === oldCode) {
-              const updatedStud = { ...s, deptCode: code };
-              affected.push(updatedStud);
-              return updatedStud;
-            }
-            return s;
-          });
-          setStudents(nextStudents);
-          if (affected.length > 0) {
-            await saveSeatingStudentsBatchToFirestore(affected);
-          }
-          if (selectedDeptCode.trim().toUpperCase() === oldCode) {
-            setSelectedDeptCode(code);
-          }
-          if (generatedRooms && generatedRooms.length > 0) {
-            const refreshedRooms = generatedRooms.map((rm) => {
-              const updatedSeats = rm.seats.map((seat) => ({
-                ...seat,
-                deptCode:
-                  (seat.deptCode || '').trim().toUpperCase() === oldCode
-                    ? code
-                    : seat.deptCode,
-                deptCodeB:
-                  (seat.deptCodeB || '').trim().toUpperCase() === oldCode
-                    ? code
-                    : seat.deptCodeB,
-              }));
-              return recomputeRoomFromSeats({ ...rm, seats: updatedSeats }, nextStudents);
-            });
-            setGeneratedRooms(refreshedRooms);
-            persistAllocationDebounced({
-              examMonthYear,
-              examDate,
-              examSession,
-              examType,
-              examTime,
-              roomListInput,
-              rooms: refreshedRooms,
-            });
-          }
-        }
-        setFirebaseDbError('');
-        showTempFeedback(`Updated department ${code}`);
-      } else {
-        const duplicate = departments.some((d) => d.code.trim().toUpperCase() === code);
-        if (duplicate) {
-          setActionFeedback(`Department code "${code}" already exists.`);
-          return;
-        }
-
-        const newDept: SeatingDepartment = {
-          id: sanitizeFirestoreId(`dept-${code.toLowerCase()}-${Date.now()}`, 'dept'),
-          code,
-          name,
-        };
-        await saveSeatingDeptToFirestore(newDept);
-        setDepartments((prev) =>
-          sortDepartments(prev.some((d) => d.id === newDept.id) ? prev : [...prev, newDept])
-        );
-        setFirebaseDbError('');
-        showTempFeedback(`Saved department ${code}`);
+    if (editingDept) {
+      const oldCode = editingDept.code.trim().toUpperCase();
+      const duplicate = departments.some(
+        (d) => d.id !== editingDept.id && d.code.trim().toUpperCase() === code
+      );
+      if (duplicate) {
+        setActionFeedback(`Department code "${code}" already exists.`);
+        return;
       }
-      setShowAddDeptModal(false);
-      setEditingDept(null);
-      setDeptCodeInput('');
-      setDeptNameInput('');
-    } catch (err) {
-      console.error('Error saving department to Firebase:', err);
-      handleFirebaseWriteError(err);
-      setActionFeedback('Failed to save department to Firebase. Please try again.');
+
+      const updatedDept: SeatingDepartment = { id: editingDept.id, code, name };
+      hasHydratedRef.current = true;
+
+      const nextDepts = sortDepartments(
+        departments.map((d) => (d.id === editingDept.id ? updatedDept : d))
+      );
+      setDepartments(nextDepts);
+
+      updateSeatingDepartmentApi(editingDept.id, { code, name }).catch(() => {});
+      if (firebaseUserRef.current) {
+        saveSeatingDeptToFirestore(updatedDept).catch(() => {});
+      }
+
+      let nextStudents = students;
+      if (oldCode !== code) {
+        const affected: SeatingStudent[] = [];
+        nextStudents = students.map((s) => {
+          if (s.deptCode.trim().toUpperCase() === oldCode) {
+            const updatedStud = { ...s, deptCode: code };
+            affected.push(updatedStud);
+            return updatedStud;
+          }
+          return s;
+        });
+        setStudents(nextStudents);
+        if (affected.length > 0 && firebaseUserRef.current) {
+          saveSeatingStudentsBatchToFirestore(affected).catch(() => {});
+        }
+        if (selectedDeptCode.trim().toUpperCase() === oldCode) {
+          setSelectedDeptCode(code);
+        }
+        if (generatedRooms && generatedRooms.length > 0) {
+          const refreshedRooms = generatedRooms.map((rm) => {
+            const updatedSeats = rm.seats.map((seat) => ({
+              ...seat,
+              deptCode:
+                (seat.deptCode || '').trim().toUpperCase() === oldCode
+                  ? code
+                  : seat.deptCode,
+              deptCodeB:
+                (seat.deptCodeB || '').trim().toUpperCase() === oldCode
+                  ? code
+                  : seat.deptCodeB,
+            }));
+            return recomputeRoomFromSeats({ ...rm, seats: updatedSeats }, nextStudents);
+          });
+          setGeneratedRooms(refreshedRooms);
+          persistAllocationDebounced({
+            examMonthYear,
+            examDate,
+            examSession,
+            examType,
+            examTime,
+            roomListInput,
+            rooms: refreshedRooms,
+          });
+        }
+      }
+      showTempFeedback(`Updated department ${code}`);
+    } else {
+      const duplicate = departments.some((d) => d.code.trim().toUpperCase() === code);
+      if (duplicate) {
+        setActionFeedback(`Department code "${code}" already exists.`);
+        return;
+      }
+
+      const newDept: SeatingDepartment = {
+        id: sanitizeFirestoreId(`dept-${code.toLowerCase()}-${Date.now()}`, 'dept'),
+        code,
+        name,
+      };
+      hasHydratedRef.current = true;
+      setDepartments((prev) =>
+        sortDepartments(prev.some((d) => d.id === newDept.id) ? prev : [...prev, newDept])
+      );
+
+      createSeatingDepartmentApi(newDept).catch(() => {});
+      if (firebaseUserRef.current) {
+        saveSeatingDeptToFirestore(newDept).catch(() => {});
+      }
+      showTempFeedback(`Saved department ${code}`);
     }
+
+    setShowAddDeptModal(false);
+    setEditingDept(null);
+    setDeptCodeInput('');
+    setDeptNameInput('');
   };
 
   const requestDeleteDepartment = (e: React.MouseEvent, dept: SeatingDepartment) => {
@@ -1360,252 +1299,251 @@ export const SittingArrangementView: React.FC<SittingArrangementViewProps> = ({
       message: `This will permanently delete "${dept.code} - ${dept.name}" and all student roll numbers enrolled under this department across all semesters.`,
       confirmLabel: 'Delete Department',
       onConfirm: async () => {
-        try {
-          const deptCodeUpper = dept.code.trim().toUpperCase();
-          const studentsToDelete = students.filter(
-            (s) => s.deptCode.trim().toUpperCase() === deptCodeUpper
-          );
-          await deleteSeatingDeptFromFirestore(dept.id);
+        const deptCodeUpper = dept.code.trim().toUpperCase();
+        const studentsToDelete = students.filter(
+          (s) => s.deptCode.trim().toUpperCase() === deptCodeUpper
+        );
+        hasHydratedRef.current = true;
+        setDepartments((prev) => prev.filter((d) => d.id !== dept.id));
+        setStudents((prev) =>
+          prev.filter((s) => s.deptCode.trim().toUpperCase() !== deptCodeUpper)
+        );
+        deleteSeatingDepartmentApi(dept.id).catch(() => {});
+        if (firebaseUserRef.current) {
+          deleteSeatingDeptFromFirestore(dept.id).catch(() => {});
           if (studentsToDelete.length > 0) {
-            await deleteSeatingStudentsBatchFromFirestore(studentsToDelete.map((s) => s.id));
+            deleteSeatingStudentsBatchFromFirestore(studentsToDelete.map((s) => s.id)).catch(
+              () => {}
+            );
           }
-          setDepartments((prev) => prev.filter((d) => d.id !== dept.id));
-          setStudents((prev) =>
-            prev.filter((s) => s.deptCode.trim().toUpperCase() !== deptCodeUpper)
-          );
-          setFirebaseDbError('');
-          showTempFeedback(`Deleted department ${dept.code}`);
-        } catch (err) {
-          console.error('Error deleting department from Firebase:', err);
-          handleFirebaseWriteError(err);
         }
+        showTempFeedback(`Deleted department ${dept.code}`);
       },
     });
   };
 
-  // Student actions (Stored directly in Firebase Firestore)
+  // Student actions (Direct persistence to project DB + local storage)
   const handleAddStudents = async (e: React.FormEvent) => {
     e.preventDefault();
-    try {
-      const isPassedOut = selectedSemester === PASSED_OUT_SEMESTER;
-      const defaultYear = isPassedOut ? passedOutYearInput.trim() : undefined;
-      if (isPassedOut && !defaultYear) {
-        setActionFeedback('Please enter the Passed Out / Batch Year (e.g. 2024 or 2025).');
-        return;
-      }
+    const isPassedOut = selectedSemester === PASSED_OUT_SEMESTER;
+    const defaultYear = isPassedOut ? passedOutYearInput.trim() : undefined;
+    if (isPassedOut && !defaultYear) {
+      setActionFeedback('Please enter the Passed Out / Batch Year (e.g. 2024 or 2025).');
+      return;
+    }
 
-      const payload: {
-        deptCode: string;
-        semester: number;
-        rollNumber: string;
-        studentName?: string;
-        passedOutYear?: string;
-      }[] = [];
+    const payload: {
+      deptCode: string;
+      semester: number;
+      rollNumber: string;
+      studentName?: string;
+      passedOutYear?: string;
+    }[] = [];
 
-      if (addMode === 'single') {
-        const roll = singleRollInput.trim().toUpperCase();
-        if (!roll) return;
-        payload.push({
-          deptCode: selectedDeptCode,
-          semester: selectedSemester,
-          rollNumber: roll,
-          studentName: singleNameInput.trim() || `Student ${roll}`,
-          ...(isPassedOut ? { passedOutYear: defaultYear } : {}),
-        });
-      } else {
-        if (!bulkRollsInput.trim()) return;
-        const lines = bulkRollsInput
-          .split(/\r?\n/)
-          .map((l) => l.trim())
-          .filter(Boolean);
-        const looksLikeYear = (tok: string) =>
-          /^(19|20)\d{2}(\s*[-–]\s*(19|20)?\d{2,4})?$/.test(tok.trim());
-        const looksLikeRoll = (tok: string) =>
-          !looksLikeYear(tok) && /^[A-Z0-9-]{4,}$/i.test(tok) && /\d/.test(tok);
+    if (addMode === 'single') {
+      const roll = singleRollInput.trim().toUpperCase();
+      if (!roll) return;
+      payload.push({
+        deptCode: selectedDeptCode,
+        semester: selectedSemester,
+        rollNumber: roll,
+        studentName: singleNameInput.trim() || `Student ${roll}`,
+        ...(isPassedOut ? { passedOutYear: defaultYear } : {}),
+      });
+    } else {
+      if (!bulkRollsInput.trim()) return;
+      const lines = bulkRollsInput
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .filter(Boolean);
+      const looksLikeYear = (tok: string) =>
+        /^(19|20)\d{2}(\s*[-–]\s*(19|20)?\d{2,4})?$/.test(tok.trim());
+      const looksLikeRoll = (tok: string) =>
+        !looksLikeYear(tok) && /^[A-Z0-9-]{4,}$/i.test(tok) && /\d/.test(tok);
 
-        for (const line of lines) {
-          const parts = line.split(/[,\t]/).map((p) => p.trim()).filter(Boolean);
-          if (parts.length === 0) continue;
-          if (parts.length >= 2 && parts.every(looksLikeRoll)) {
-            for (const tok of parts) {
-              const roll = tok.toUpperCase();
-              payload.push({
-                deptCode: selectedDeptCode,
-                semester: selectedSemester,
-                rollNumber: roll,
-                studentName: `Student ${roll}`,
-                ...(isPassedOut ? { passedOutYear: defaultYear } : {}),
-              });
-            }
-          } else if (isPassedOut && parts.length === 2 && looksLikeYear(parts[1])) {
-            const roll = parts[0].toUpperCase();
-            if (roll) {
-              payload.push({
-                deptCode: selectedDeptCode,
-                semester: selectedSemester,
-                rollNumber: roll,
-                studentName: `Student ${roll}`,
-                passedOutYear: parts[1].trim() || defaultYear,
-              });
-            }
-          } else {
-            const roll = parts[0].toUpperCase();
-            const name = parts[1] || `Student ${roll}`;
-            const lineYear = isPassedOut ? (parts[2] ? parts[2].trim() : defaultYear) : undefined;
-            if (roll) {
-              payload.push({
-                deptCode: selectedDeptCode,
-                semester: selectedSemester,
-                rollNumber: roll,
-                studentName: name,
-                ...(isPassedOut ? { passedOutYear: lineYear } : {}),
-              });
-            }
+      for (const line of lines) {
+        const parts = line.split(/[,\t]/).map((p) => p.trim()).filter(Boolean);
+        if (parts.length === 0) continue;
+        if (parts.length >= 2 && parts.every(looksLikeRoll)) {
+          for (const tok of parts) {
+            const roll = tok.toUpperCase();
+            payload.push({
+              deptCode: selectedDeptCode,
+              semester: selectedSemester,
+              rollNumber: roll,
+              studentName: `Student ${roll}`,
+              ...(isPassedOut ? { passedOutYear: defaultYear } : {}),
+            });
+          }
+        } else if (isPassedOut && parts.length === 2 && looksLikeYear(parts[1])) {
+          const roll = parts[0].toUpperCase();
+          if (roll) {
+            payload.push({
+              deptCode: selectedDeptCode,
+              semester: selectedSemester,
+              rollNumber: roll,
+              studentName: `Student ${roll}`,
+              passedOutYear: parts[1].trim() || defaultYear,
+            });
+          }
+        } else {
+          const roll = parts[0].toUpperCase();
+          const name = parts[1] || `Student ${roll}`;
+          const lineYear = isPassedOut ? (parts[2] ? parts[2].trim() : defaultYear) : undefined;
+          if (roll) {
+            payload.push({
+              deptCode: selectedDeptCode,
+              semester: selectedSemester,
+              rollNumber: roll,
+              studentName: name,
+              ...(isPassedOut ? { passedOutYear: lineYear } : {}),
+            });
           }
         }
       }
-
-      if (payload.length === 0) return;
-
-      const existingKeys = new Set(
-        students.map(
-          (s) =>
-            `${s.deptCode.trim().toUpperCase()}__${Number(s.semester)}__${s.rollNumber.trim().toUpperCase()}`
-        )
-      );
-      const now = Date.now();
-      const toAdd: SeatingStudent[] = [];
-
-      payload.forEach((item, idx) => {
-        const cleanDept = item.deptCode.trim().toUpperCase();
-        const cleanSem = Number(item.semester);
-        const cleanRoll = item.rollNumber.trim().toUpperCase();
-        const key = `${cleanDept}__${cleanSem}__${cleanRoll}`;
-        if (!cleanRoll || existingKeys.has(key)) return;
-        existingKeys.add(key);
-        toAdd.push({
-          id: sanitizeFirestoreId(`stud-${now}-${idx}-${cleanRoll}`, 'stud'),
-          deptCode: cleanDept,
-          semester: cleanSem,
-          rollNumber: cleanRoll,
-          studentName: item.studentName || `Student ${cleanRoll}`,
-          ...(item.passedOutYear ? { passedOutYear: item.passedOutYear } : {}),
-        });
-      });
-
-      const targetLabel = `${selectedDeptCode} ${formatSemesterLabel(selectedSemester)}${
-        isPassedOut && defaultYear ? ` (${defaultYear})` : ''
-      }`;
-
-      if (toAdd.length > 0) {
-        await saveSeatingStudentsBatchToFirestore(toAdd);
-        setStudents((prev) => {
-          const prevIds = new Set(prev.map((s) => s.id));
-          return [...prev, ...toAdd.filter((s) => !prevIds.has(s.id))];
-        });
-        setFirebaseDbError('');
-        showTempFeedback(
-          `Saved ${toAdd.length} student${toAdd.length === 1 ? '' : 's'} to ${targetLabel}`
-        );
-      } else {
-        showTempFeedback('All entered roll numbers already exist in this section.');
-      }
-
-      setSingleRollInput('');
-      setSingleNameInput('');
-      setBulkRollsInput('');
-    } catch (err) {
-      console.error('Error adding students to Firebase:', err);
-      handleFirebaseWriteError(err);
-      setActionFeedback('Failed to save student roll numbers to Firebase.');
     }
+
+    if (payload.length === 0) return;
+
+    const existingKeys = new Set(
+      students.map(
+        (s) =>
+          `${s.deptCode.trim().toUpperCase()}__${Number(s.semester)}__${s.rollNumber.trim().toUpperCase()}`
+      )
+    );
+    const now = Date.now();
+    const toAdd: SeatingStudent[] = [];
+
+    payload.forEach((item, idx) => {
+      const cleanDept = item.deptCode.trim().toUpperCase();
+      const cleanSem = Number(item.semester);
+      const cleanRoll = item.rollNumber.trim().toUpperCase();
+      const key = `${cleanDept}__${cleanSem}__${cleanRoll}`;
+      if (!cleanRoll || existingKeys.has(key)) return;
+      existingKeys.add(key);
+      toAdd.push({
+        id: sanitizeFirestoreId(`stud-${now}-${idx}-${cleanRoll}`, 'stud'),
+        deptCode: cleanDept,
+        semester: cleanSem,
+        rollNumber: cleanRoll,
+        studentName: item.studentName || `Student ${cleanRoll}`,
+        ...(item.passedOutYear ? { passedOutYear: item.passedOutYear } : {}),
+      });
+    });
+
+    const targetLabel = `${selectedDeptCode} ${formatSemesterLabel(selectedSemester)}${
+      isPassedOut && defaultYear ? ` (${defaultYear})` : ''
+    }`;
+
+    if (toAdd.length > 0) {
+      hasHydratedRef.current = true;
+      setStudents((prev) => {
+        const prevIds = new Set(prev.map((s) => s.id));
+        return [...prev, ...toAdd.filter((s) => !prevIds.has(s.id))];
+      });
+      addSeatingStudentsApi(toAdd).catch(() => {});
+      if (firebaseUserRef.current) {
+        saveSeatingStudentsBatchToFirestore(toAdd).catch(() => {});
+      }
+      showTempFeedback(
+        `Saved ${toAdd.length} student${toAdd.length === 1 ? '' : 's'} to ${targetLabel}`
+      );
+    } else {
+      showTempFeedback('All entered roll numbers already exist in this section.');
+    }
+
+    setSingleRollInput('');
+    setSingleNameInput('');
+    setBulkRollsInput('');
   };
 
   const handleUpdateStudent = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingStudent || !editRollInput.trim()) return;
-    try {
-      const oldRoll = editingStudent.rollNumber.trim().toUpperCase();
-      const rollNumber = editRollInput.trim().toUpperCase();
-      const studentName = editNameInput.trim() || editingStudent.studentName;
-      const isPassedOut = Number(editingStudent.semester) === PASSED_OUT_SEMESTER;
-      const passedOutYear = isPassedOut ? editPassedOutYearInput.trim() : undefined;
 
-      const updatedStudent: SeatingStudent = {
-        ...editingStudent,
-        rollNumber,
-        studentName,
-        ...(isPassedOut ? { passedOutYear } : {}),
-      };
+    const oldRoll = editingStudent.rollNumber.trim().toUpperCase();
+    const rollNumber = editRollInput.trim().toUpperCase();
+    const studentName = editNameInput.trim() || editingStudent.studentName;
+    const isPassedOut = Number(editingStudent.semester) === PASSED_OUT_SEMESTER;
+    const passedOutYear = isPassedOut ? editPassedOutYearInput.trim() : undefined;
 
-      await saveSeatingStudentToFirestore(updatedStudent);
-      const nextStudents = students.map((s) =>
-        s.id === editingStudent.id ? updatedStudent : s
-      );
-      setStudents(nextStudents);
-      setFirebaseDbError('');
+    const updatedStudent: SeatingStudent = {
+      ...editingStudent,
+      rollNumber,
+      studentName,
+      ...(isPassedOut ? { passedOutYear } : {}),
+    };
 
-      // Propagate corrected register number immediately into active seating rooms & Front Pages
-      if (oldRoll !== rollNumber && generatedRooms && generatedRooms.length > 0) {
-        let changedAnyRoom = false;
-        const patchedRooms = generatedRooms.map((rm) => {
-          let roomChanged = false;
-          const patchedSeats = rm.seats.map((seat) => {
-            if (!seat.rollNumber) return seat;
-            const rawParts = seat.rollNumber.split('/').map((p) => p.trim());
-            let seatChanged = false;
-            const updatedParts = rawParts.map((part) => {
-              if (part.toUpperCase() === oldRoll) {
-                seatChanged = true;
-                return rollNumber;
-              }
-              return part;
-            });
-            if (!seatChanged) return seat;
-            roomChanged = true;
-            return {
-              ...seat,
-              rollNumber: updatedParts.length > 1 ? updatedParts.join(' / ') : updatedParts[0],
-            };
-          });
-          if (!roomChanged) return rm;
-          changedAnyRoom = true;
-          return recomputeRoomFromSeats({ ...rm, seats: patchedSeats }, nextStudents);
-        });
+    hasHydratedRef.current = true;
+    const nextStudents = students.map((s) =>
+      s.id === editingStudent.id ? updatedStudent : s
+    );
+    setStudents(nextStudents);
 
-        if (changedAnyRoom) {
-          setGeneratedRooms(patchedRooms);
-          persistAllocationDebounced({
-            examMonthYear,
-            examDate,
-            examSession,
-            examType,
-            examTime,
-            roomListInput,
-            rooms: patchedRooms,
-          });
-        }
-      }
-
-      showTempFeedback(`Updated student ${rollNumber}`);
-      setEditingStudent(null);
-      setEditRollInput('');
-      setEditNameInput('');
-      setEditPassedOutYearInput('');
-    } catch (err) {
-      console.error('Error updating student in Firebase:', err);
-      handleFirebaseWriteError(err);
+    updateSeatingStudentApi(editingStudent.id, {
+      rollNumber,
+      studentName,
+      ...(isPassedOut ? { passedOutYear } : {}),
+    }).catch(() => {});
+    if (firebaseUserRef.current) {
+      saveSeatingStudentToFirestore(updatedStudent).catch(() => {});
     }
+
+    // Propagate corrected register number immediately into active seating rooms & Front Pages
+    if (oldRoll !== rollNumber && generatedRooms && generatedRooms.length > 0) {
+      let changedAnyRoom = false;
+      const patchedRooms = generatedRooms.map((rm) => {
+        let roomChanged = false;
+        const patchedSeats = rm.seats.map((seat) => {
+          if (!seat.rollNumber) return seat;
+          const rawParts = seat.rollNumber.split('/').map((p) => p.trim());
+          let seatChanged = false;
+          const updatedParts = rawParts.map((part) => {
+            if (part.toUpperCase() === oldRoll) {
+              seatChanged = true;
+              return rollNumber;
+            }
+            return part;
+          });
+          if (!seatChanged) return seat;
+          roomChanged = true;
+          return {
+            ...seat,
+            rollNumber: updatedParts.length > 1 ? updatedParts.join(' / ') : updatedParts[0],
+          };
+        });
+        if (!roomChanged) return rm;
+        changedAnyRoom = true;
+        return recomputeRoomFromSeats({ ...rm, seats: patchedSeats }, nextStudents);
+      });
+
+      if (changedAnyRoom) {
+        setGeneratedRooms(patchedRooms);
+        persistAllocationDebounced({
+          examMonthYear,
+          examDate,
+          examSession,
+          examType,
+          examTime,
+          roomListInput,
+          rooms: patchedRooms,
+        });
+      }
+    }
+
+    showTempFeedback(`Updated student ${rollNumber}`);
+    setEditingStudent(null);
+    setEditRollInput('');
+    setEditNameInput('');
+    setEditPassedOutYearInput('');
   };
 
   const handleDeleteStudent = async (id: string) => {
-    try {
-      await deleteSeatingStudentFromFirestore(id);
-      setStudents((prev) => prev.filter((s) => s.id !== id));
-      setFirebaseDbError('');
-    } catch (err) {
-      console.error('Error deleting student from Firebase:', err);
-      handleFirebaseWriteError(err);
+    hasHydratedRef.current = true;
+    setStudents((prev) => prev.filter((s) => s.id !== id));
+    deleteSeatingStudentApi(id).catch(() => {});
+    if (firebaseUserRef.current) {
+      deleteSeatingStudentFromFirestore(id).catch(() => {});
     }
   };
 
@@ -1625,16 +1563,17 @@ export const SittingArrangementView: React.FC<SittingArrangementViewProps> = ({
       message: `This will remove all ${target.length} student roll numbers in ${selectedDeptCode} ${semLong}.`,
       confirmLabel: 'Delete Students',
       onConfirm: async () => {
-        try {
-          const targetIds = new Set(target.map((s) => s.id));
-          await deleteSeatingStudentsBatchFromFirestore(Array.from(targetIds));
-          setStudents((prev) => prev.filter((s) => !targetIds.has(s.id)));
-          setFirebaseDbError('');
-          showTempFeedback(`Cleared all students in ${selectedDeptCode} ${semLabel}`);
-        } catch (err) {
-          console.error('Error clearing semester students in Firebase:', err);
-          handleFirebaseWriteError(err);
+        const targetIds = new Set(target.map((s) => s.id));
+        hasHydratedRef.current = true;
+        setStudents((prev) => prev.filter((s) => !targetIds.has(s.id)));
+        clearSeatingStudentsApi({
+          deptCode: selectedDeptCode,
+          semester: selectedSemester,
+        }).catch(() => {});
+        if (firebaseUserRef.current) {
+          deleteSeatingStudentsBatchFromFirestore(Array.from(targetIds)).catch(() => {});
         }
+        showTempFeedback(`Cleared all students in ${selectedDeptCode} ${semLabel}`);
       },
     });
   };
@@ -1646,16 +1585,14 @@ export const SittingArrangementView: React.FC<SittingArrangementViewProps> = ({
       message: `WARNING: This will permanently delete all ${students.length} student roll numbers across ALL departments and ALL semesters.`,
       confirmLabel: 'Delete All Students',
       onConfirm: async () => {
-        try {
-          const allIds = students.map((s) => s.id);
-          await deleteSeatingStudentsBatchFromFirestore(allIds);
-          setStudents([]);
-          setFirebaseDbError('');
-          showTempFeedback('Cleared all students across all departments.');
-        } catch (err) {
-          console.error('Error clearing all students in Firebase:', err);
-          handleFirebaseWriteError(err);
+        const allIds = students.map((s) => s.id);
+        hasHydratedRef.current = true;
+        setStudents([]);
+        clearSeatingStudentsApi({ all: true }).catch(() => {});
+        if (firebaseUserRef.current) {
+          deleteSeatingStudentsBatchFromFirestore(allIds).catch(() => {});
         }
+        showTempFeedback('Cleared all students across all departments.');
       },
     });
   };
@@ -3149,107 +3086,7 @@ export const SittingArrangementView: React.FC<SittingArrangementViewProps> = ({
         )
       : currentSemesterStudentsAll;
 
-  // Firebase Auth Gate (required once per browser so Seating data reads/writes directly to Firebase Firestore)
-  if (!authReady) {
-    return (
-      <div className="w-full max-w-md bg-white rounded-2xl border border-slate-200 shadow-xl p-8 text-center font-['Plus_Jakarta_Sans',sans-serif] my-6 mx-auto">
-        <div className="w-12 h-12 rounded-2xl bg-slate-100 flex items-center justify-center mx-auto mb-4">
-          <Database className="w-6 h-6 text-slate-700 animate-pulse" />
-        </div>
-        <h2 className="text-sm font-extrabold text-slate-900 uppercase tracking-wider">
-          Connecting to Firebase Database...
-        </h2>
-        <p className="text-xs text-slate-500 mt-1.5">
-          Checking your authorized database session.
-        </p>
-      </div>
-    );
-  }
-
-  if (!firebaseUser) {
-    return (
-      <div className="w-full max-w-md bg-white rounded-2xl border border-slate-200 shadow-xl overflow-hidden font-['Plus_Jakarta_Sans',sans-serif] my-6 mx-auto">
-        <div className="p-5 bg-slate-900 text-white flex items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
-            <div className="bg-white p-1 rounded-lg">
-              <CollegeLogo size={32} />
-            </div>
-            <div>
-              <h2 className="text-xs font-extrabold uppercase tracking-wider">
-                JAYA SAKTHI SEATING PORTAL
-              </h2>
-              <p className="text-[11px] text-slate-300">Firebase Database Access</p>
-            </div>
-          </div>
-        </div>
-
-        <div className="p-7 text-center space-y-4">
-          <div className="w-12 h-12 rounded-2xl bg-blue-50 border border-blue-100 flex items-center justify-center mx-auto">
-            <Database className="w-6 h-6 text-blue-700" />
-          </div>
-          <div>
-            <h3 className="text-sm font-extrabold text-slate-900">
-              Sign In to Firebase Database
-            </h3>
-            <p className="text-xs text-slate-600 mt-1.5 leading-relaxed">
-              Sign in once with your authorized Google account. All departments, student roll numbers, and seating allocations are stored directly in Firebase.
-            </p>
-          </div>
-
-          {firebaseDbError && (
-            <div className="p-3.5 bg-rose-50 border border-rose-200 rounded-xl text-xs text-rose-800 space-y-2 text-left">
-              <div className="flex items-start gap-2">
-                <AlertCircle className="w-4 h-4 text-rose-600 flex-shrink-0 mt-0.5" />
-                <span className="font-medium leading-snug">{firebaseDbError}</span>
-              </div>
-              {unauthorizedHost && (
-                <div className="pl-6 space-y-1.5 text-[11px] text-rose-900">
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <span className="font-semibold">Domain to add:</span>
-                    <code className="px-2 py-0.5 bg-white border border-rose-200 rounded font-mono font-bold select-all">
-                      {unauthorizedHost}
-                    </code>
-                  </div>
-                  <div>
-                    <a
-                      href={firebaseAuthSettingsUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1 font-bold text-blue-700 hover:text-blue-900 underline"
-                    >
-                      Open Firebase Authorized Domains Settings
-                    </a>
-                  </div>
-                </div>
-              )}
-            </div>
-          )}
-
-          <button
-            type="button"
-            disabled={isConnectingFirebase}
-            onClick={handleFirebaseSignIn}
-            className="w-full py-3 px-4 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:opacity-60 text-white font-bold text-xs shadow-md flex items-center justify-center gap-2 transition"
-          >
-            <Database className="w-4 h-4 text-emerald-400" />
-            <span>{isConnectingFirebase ? 'Signing In...' : 'Sign in with Google'}</span>
-            <ArrowRight className="w-4 h-4" />
-          </button>
-
-          <button
-            type="button"
-            onClick={onBackToLogin}
-            className="w-full py-2.5 px-4 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold text-xs flex items-center justify-center gap-1.5 transition"
-          >
-            <ArrowLeft className="w-3.5 h-3.5" />
-            <span>Back to Valuation</span>
-          </button>
-        </div>
-      </div>
-    );
-  }
-
-  // Seating Management & Generation Dashboard
+  // Seating Management & Generation Dashboard (Direct Access — No Login Gate)
   const eligibleCount = getEligibleStudents().length;
 
   return (
@@ -3281,15 +3118,6 @@ export const SittingArrangementView: React.FC<SittingArrangementViewProps> = ({
           >
             <ArrowLeft className="w-3.5 h-3.5" />
             <span>Back to Valuation</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => logoutFirebase()}
-            title={firebaseUser.email ? `Signed in as ${firebaseUser.email}. Click to sign out.` : 'Sign out'}
-            className="px-3 py-1.5 text-xs font-semibold bg-rose-600/20 hover:bg-rose-600/35 text-rose-200 border border-rose-500/30 rounded-lg transition flex items-center gap-1.5"
-          >
-            <LogOut className="w-3.5 h-3.5" />
-            <span>Sign Out</span>
           </button>
         </div>
       </div>
@@ -3339,24 +3167,6 @@ export const SittingArrangementView: React.FC<SittingArrangementViewProps> = ({
         <div className="mx-6 mt-4 p-3 bg-emerald-50 border border-emerald-200 rounded-xl text-xs text-emerald-800 flex items-center gap-2 font-medium">
           <CheckCircle2 className="w-4 h-4 text-emerald-600 flex-shrink-0" />
           <span>{actionFeedback}</span>
-        </div>
-      )}
-
-      {firebaseDbError && (
-        <div className="mx-6 mt-4 p-3 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-900 flex flex-wrap items-center justify-between gap-2 font-medium">
-          <div className="flex items-center gap-2">
-            <AlertCircle className="w-4 h-4 text-amber-600 flex-shrink-0" />
-            <span>{firebaseDbError}</span>
-          </div>
-          {firebasePermissionDenied && (
-            <button
-              type="button"
-              onClick={handleSwitchFirebaseAccount}
-              className="px-3 py-1.5 bg-amber-700 hover:bg-amber-800 text-white text-xs font-bold rounded-lg transition shrink-0"
-            >
-              Switch Google Account
-            </button>
-          )}
         </div>
       )}
 

@@ -7,6 +7,8 @@ import { initializeApp, getApps } from 'firebase/app';
 import { getAuth, GoogleAuthProvider, signInWithPopup, signOut, onAuthStateChanged, User } from 'firebase/auth';
 import {
   getFirestore,
+  initializeFirestore,
+  enableNetwork,
   doc,
   getDocFromServer,
   collection,
@@ -21,17 +23,29 @@ import {
 import firebaseConfig from '../../firebase-applet-config.json';
 
 const env = import.meta.env;
-const hasCustomFirebaseEnv = Boolean(env.VITE_FIREBASE_API_KEY && env.VITE_FIREBASE_PROJECT_ID);
+const cleanEnv = (val: unknown) => (typeof val === 'string' ? val.trim() : '');
+const envApiKey = cleanEnv(env.VITE_FIREBASE_API_KEY);
+const envProjectId = cleanEnv(env.VITE_FIREBASE_PROJECT_ID);
+const envAuthDomain = cleanEnv(env.VITE_FIREBASE_AUTH_DOMAIN);
+const envStorageBucket = cleanEnv(env.VITE_FIREBASE_STORAGE_BUCKET);
+const envMessagingSenderId = cleanEnv(env.VITE_FIREBASE_MESSAGING_SENDER_ID);
+const envAppId = cleanEnv(env.VITE_FIREBASE_APP_ID);
+const envDatabaseId = cleanEnv(env.VITE_FIREBASE_DATABASE_ID);
+
+// Only override firebase-applet-config.json when valid Firebase credentials are explicitly provided
+const isValidFirebaseApiKey = /^AIza[0-9A-Za-z_-]{25,}$/.test(envApiKey);
+const isValidFirebaseProjectId = /^[a-z][a-z0-9-]{4,29}$/.test(envProjectId);
+const hasCustomFirebaseEnv = isValidFirebaseApiKey && isValidFirebaseProjectId;
 
 const resolvedFirebaseConfig = hasCustomFirebaseEnv
   ? {
-      apiKey: env.VITE_FIREBASE_API_KEY,
-      authDomain: env.VITE_FIREBASE_AUTH_DOMAIN || `${env.VITE_FIREBASE_PROJECT_ID}.firebaseapp.com`,
-      projectId: env.VITE_FIREBASE_PROJECT_ID,
-      storageBucket: env.VITE_FIREBASE_STORAGE_BUCKET || `${env.VITE_FIREBASE_PROJECT_ID}.firebasestorage.app`,
-      messagingSenderId: env.VITE_FIREBASE_MESSAGING_SENDER_ID || '',
-      appId: env.VITE_FIREBASE_APP_ID || '',
-      firestoreDatabaseId: env.VITE_FIREBASE_DATABASE_ID || '(default)',
+      apiKey: envApiKey,
+      authDomain: envAuthDomain.includes('.') ? envAuthDomain : `${envProjectId}.firebaseapp.com`,
+      projectId: envProjectId,
+      storageBucket: envStorageBucket.includes('.') ? envStorageBucket : `${envProjectId}.firebasestorage.app`,
+      messagingSenderId: envMessagingSenderId,
+      appId: envAppId,
+      firestoreDatabaseId: envDatabaseId || '(default)',
     }
   : firebaseConfig;
 
@@ -39,9 +53,21 @@ export const activeFirebaseProjectId = resolvedFirebaseConfig.projectId;
 export const firebaseAuthSettingsUrl = `https://console.firebase.google.com/project/${resolvedFirebaseConfig.projectId}/authentication/settings`;
 
 const app = !getApps().length ? initializeApp(resolvedFirebaseConfig) : getApps()[0];
-export const db = resolvedFirebaseConfig.firestoreDatabaseId
-  ? getFirestore(app, resolvedFirebaseConfig.firestoreDatabaseId)
-  : getFirestore(app);
+
+function createFirestoreInstance() {
+  const databaseId = resolvedFirebaseConfig.firestoreDatabaseId || undefined;
+  try {
+    const settings =
+      typeof window !== 'undefined'
+        ? { experimentalForceLongPolling: true, ignoreUndefinedProperties: true }
+        : { ignoreUndefinedProperties: true };
+    return initializeFirestore(app, settings, databaseId);
+  } catch {
+    return databaseId ? getFirestore(app, databaseId) : getFirestore(app);
+  }
+}
+
+export const db = createFirestoreInstance();
 export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
@@ -99,13 +125,35 @@ export function handleFirestoreError(
 }
 
 export async function testFirestoreConnection(): Promise<boolean> {
-  try {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return false;
+  }
+
+  const probe = async () => {
     await getDocFromServer(doc(db, 'test', 'connection'));
+  };
+
+  try {
+    await probe();
     return true;
   } catch (error) {
     if (error instanceof Error && error.message.includes('the client is offline')) {
-      console.error('Please check your Firebase configuration.');
-      return false;
+      try {
+        await enableNetwork(db);
+        await new Promise((resolve) => setTimeout(resolve, 1500));
+        await probe();
+        return true;
+      } catch (retryError) {
+        if (
+          retryError instanceof Error &&
+          retryError.message.includes('the client is offline') &&
+          (typeof navigator === 'undefined' || navigator.onLine !== false)
+        ) {
+          console.error('Please check your Firebase configuration.');
+          return false;
+        }
+        return true;
+      }
     }
     return true;
   }
