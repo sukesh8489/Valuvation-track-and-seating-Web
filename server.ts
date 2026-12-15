@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import express, { Request, Response } from 'express';
+import express, { NextFunction, Request, Response } from 'express';
 import { createServer as createViteServer } from 'vite';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -311,7 +311,10 @@ app.delete('/api/valuation/days/:date', (req: Request, res: Response) => {
 });
 
 app.post('/api/valuation/record', (req: Request, res: Response) => {
-  const { date, record } = req.body;
+  const { date, record } = req.body || {};
+  if (!date || !record || !record.id) {
+    return res.status(400).json({ success: false, error: 'Valid date and valuation record with id are required' });
+  }
   const days = getValuationDaysFromDb();
   const targetDay = days.find((d) => d.date === date);
   if (!targetDay) {
@@ -443,6 +446,20 @@ app.post('/api/seating/sync', (req: Request, res: Response) => {
   const state = syncSeatingStateInDb(req.body || {});
   broadcastUpdate('SEATING_UPDATED', { action: 'state_synced' });
   res.json({ success: true, state });
+});
+
+// JSON error-handling middleware for malformed payloads or unexpected API errors
+app.use((err: unknown, req: Request, res: Response, next: NextFunction) => {
+  if (res.headersSent) return next(err);
+  const status =
+    typeof (err as { status?: unknown })?.status === 'number'
+      ? (err as { status: number }).status
+      : 500;
+  const message = err instanceof Error ? err.message : 'Internal server error';
+  if (req.path.startsWith('/api/')) {
+    return res.status(status).json({ success: false, error: message });
+  }
+  return res.status(status).send(message);
 });
 
 // Vite Middleware for Frontend Serving

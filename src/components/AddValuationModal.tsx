@@ -53,6 +53,7 @@ export const AddValuationModal: React.FC<AddValuationModalProps> = ({
     : [];
 
   useEffect(() => {
+    if (!isOpen) return;
     if (editingRecord) {
       setCollegeCode(editingRecord.collegeCode);
       setDept(editingRecord.dept);
@@ -66,8 +67,11 @@ export const AddValuationModal: React.FC<AddValuationModalProps> = ({
       setRemarks(editingRecord.remarks || '');
       setStatus(editingRecord.status || 'In-Progress');
     } else {
+      const initialDepts = catalog
+        ? catalog.departments.filter((d) => d.collegeCode === defaultCollege)
+        : [];
       setCollegeCode(defaultCollege);
-      setDept(collegeDepts[0]?.code || 'CSE');
+      setDept(initialDepts[0]?.code || 'CSE');
       setFacultyName('');
       setFacultyEmail('');
       setSubjectCodesInput('');
@@ -78,7 +82,7 @@ export const AddValuationModal: React.FC<AddValuationModalProps> = ({
       setRemarks('');
       setStatus('In-Progress');
     }
-  }, [editingRecord, defaultCollege, isOpen]);
+  }, [editingRecord, defaultCollege, isOpen, catalog]);
 
   if (!isOpen) return null;
 
@@ -95,10 +99,13 @@ export const AddValuationModal: React.FC<AddValuationModalProps> = ({
       subjectCodes.push('GENERAL-EVAL');
     }
 
+    const issued = Math.max(0, Number(paperIssued) || 0);
+    const corrected = Math.min(issued, Math.max(0, Number(paperCorrected) || 0));
+
     const calculatedStatus: ValuationStatus =
-      paperCorrected >= paperIssued
+      issued > 0 && corrected >= issued
         ? 'Completed'
-        : paperCorrected > 0
+        : corrected > 0
         ? 'In-Progress'
         : 'Pending';
 
@@ -110,8 +117,8 @@ export const AddValuationModal: React.FC<AddValuationModalProps> = ({
       facultyName: facultyName.trim(),
       facultyEmail: facultyEmail.trim() || undefined,
       subjectCodes,
-      paperIssued: Number(paperIssued) || 0,
-      paperCorrected: Number(paperCorrected) || 0,
+      paperIssued: issued,
+      paperCorrected: corrected,
       timeIn: timeIn.trim(),
       timeOut: timeOut.trim(),
       remarks: remarks.trim(),
@@ -160,7 +167,16 @@ export const AddValuationModal: React.FC<AddValuationModalProps> = ({
               </label>
               <select
                 value={collegeCode}
-                onChange={(e) => setCollegeCode(e.target.value)}
+                onChange={(e) => {
+                  const nextCollege = e.target.value;
+                  setCollegeCode(nextCollege);
+                  const nextDepts = catalog
+                    ? catalog.departments.filter((d) => d.collegeCode === nextCollege)
+                    : [];
+                  if (nextDepts.length > 0 && !nextDepts.some((d) => d.code === dept)) {
+                    setDept(nextDepts[0].code);
+                  }
+                }}
                 className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg bg-white focus:ring-2 focus:ring-blue-500/20"
               >
                 {COLLEGES.map((c) => (
@@ -317,7 +333,13 @@ export const AddValuationModal: React.FC<AddValuationModalProps> = ({
                 max="500"
                 required
                 value={paperIssued}
-                onChange={(e) => setPaperIssued(parseInt(e.target.value, 10) || 0)}
+                onChange={(e) => {
+                  const nextIssued = Math.max(0, parseInt(e.target.value, 10) || 0);
+                  setPaperIssued(nextIssued);
+                  if (paperCorrected > nextIssued) {
+                    setPaperCorrected(nextIssued);
+                  }
+                }}
                 className="w-full px-3 py-2 text-xs font-bold border border-slate-300 rounded-lg focus:ring-2 focus:ring-blue-500/20"
               />
             </div>
@@ -332,7 +354,9 @@ export const AddValuationModal: React.FC<AddValuationModalProps> = ({
                 max={paperIssued}
                 required
                 value={paperCorrected}
-                onChange={(e) => setPaperCorrected(parseInt(e.target.value, 10) || 0)}
+                onChange={(e) =>
+                  setPaperCorrected(Math.min(paperIssued, Math.max(0, parseInt(e.target.value, 10) || 0)))
+                }
                 className="w-full px-3 py-2 text-xs font-bold text-blue-700 border border-slate-300 rounded-lg focus:ring-2 focus:ring-blue-500/20"
               />
             </div>

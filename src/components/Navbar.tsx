@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { DailyValuationDay, UserProfile } from '../types/valuation';
 import { exportToExcel, exportRangeToExcel, exportToPdf, exportToWord } from '../utils/exportReports';
 import { CollegeLogo } from './Logos/CollegeLogo';
@@ -50,6 +50,22 @@ export const Navbar: React.FC<NavbarProps> = ({
   const [showExportMenu, setShowExportMenu] = useState(false);
   const [showUserMenu, setShowUserMenu] = useState(false);
   const [showExcelModal, setShowExcelModal] = useState(false);
+  const exportMenuRef = useRef<HTMLDivElement>(null);
+  const userMenuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const handleClickOutside = (event: MouseEvent) => {
+      const target = event.target as Node;
+      if (exportMenuRef.current && !exportMenuRef.current.contains(target)) {
+        setShowExportMenu(false);
+      }
+      if (userMenuRef.current && !userMenuRef.current.contains(target)) {
+        setShowUserMenu(false);
+      }
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    return () => document.removeEventListener('mousedown', handleClickOutside);
+  }, []);
 
   const handleExport = async (type: 'pdf' | 'excel' | 'word') => {
     setShowExportMenu(false);
@@ -78,10 +94,13 @@ export const Navbar: React.FC<NavbarProps> = ({
             {/* Right Actions */}
             <div className="flex items-center gap-2 shrink-0">
               {/* Export Dropdown */}
-              <div className="relative">
+              <div className="relative" ref={exportMenuRef}>
                 <button
                   type="button"
-                  onClick={() => setShowExportMenu(!showExportMenu)}
+                  onClick={() => {
+                    setShowExportMenu((prev) => !prev);
+                    setShowUserMenu(false);
+                  }}
                   className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded transition whitespace-nowrap"
                 >
                   <Download className="w-3.5 h-3.5" />
@@ -117,10 +136,13 @@ export const Navbar: React.FC<NavbarProps> = ({
               </div>
 
               {/* User Profile */}
-              <div className="relative">
+              <div className="relative" ref={userMenuRef}>
                 <button
                   type="button"
-                  onClick={() => setShowUserMenu(!showUserMenu)}
+                  onClick={() => {
+                    setShowUserMenu((prev) => !prev);
+                    setShowExportMenu(false);
+                  }}
                   className="flex items-center p-0.5 rounded hover:bg-slate-100 transition"
                 >
                   <img

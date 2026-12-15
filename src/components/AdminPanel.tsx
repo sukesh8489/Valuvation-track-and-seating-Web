@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { COLLEGES } from '../data/initialData';
 import { CatalogState, UserProfile } from '../types/valuation';
 import { addDepartment, addStaff, addSubject, bulkImportCatalog, deleteCatalogItem } from '../services/api';
@@ -55,10 +55,19 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [bulkText, setBulkText] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [successNotice, setSuccessNotice] = useState<string | null>(null);
+  const [confirmDeleteKey, setConfirmDeleteKey] = useState<string | null>(null);
 
   const availableDepts = catalog.departments
     .filter((d) => singleCollege === 'ALL' || d.collegeCode === singleCollege)
     .map((d) => d.code);
+
+  useEffect(() => {
+    if (availableDepts.length > 0 && !availableDepts.includes(singleDept)) {
+      setSingleDept(availableDepts[0]);
+    } else if (availableDepts.length === 0 && singleDept !== 'GENERAL') {
+      setSingleDept('GENERAL');
+    }
+  }, [singleCollege, catalog.departments]);
 
   const showNotification = (msg: string) => {
     setSuccessNotice(msg);
@@ -145,21 +154,24 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     if (!bulkText.trim()) return;
     setIsSubmitting(true);
 
-    const res = await bulkImportCatalog(activeTab, bulkText, singleCollege, singleDept);
+    const res = await bulkImportCatalog(activeTab, bulkText, singleCollege, singleDept, catalog);
     if (res.success && res.catalog) {
       onCatalogChange(res.catalog);
-      setBulkText('');
-      showNotification(`Imported ${res.addedCount} items`);
+      if (res.addedCount > 0) {
+        setBulkText('');
+        showNotification(`Imported ${res.addedCount} item${res.addedCount === 1 ? '' : 's'}`);
+      } else {
+        showNotification('No new items added (entries were empty or already exist)');
+      }
     } else {
-      showNotification('Import completed');
+      showNotification('Could not import items. Check your formatting and try again.');
     }
     setIsSubmitting(false);
   };
 
-  // 5. Delete Item
+  // 5. Delete Item (inline confirmation — avoids blocked window.confirm in iframes)
   const handleDeleteItem = async (type: 'subjects' | 'staff' | 'departments', id: string) => {
-    if (!window.confirm(`Delete item?`)) return;
-
+    setConfirmDeleteKey(null);
     await deleteCatalogItem(type, id);
     if (type === 'subjects') {
       onCatalogChange({ ...catalog, subjects: catalog.subjects.filter((s) => s.id !== id) });
@@ -222,7 +234,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         <div className="flex items-center gap-1">
           <button
             type="button"
-            onClick={() => setActiveTab('subjects')}
+            onClick={() => { setActiveTab('subjects'); setConfirmDeleteKey(null); }}
             className={`py-1 px-2.5 text-xs font-semibold rounded transition ${
               activeTab === 'subjects'
                 ? 'bg-slate-900 text-white'
@@ -234,7 +246,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
           <button
             type="button"
-            onClick={() => setActiveTab('staff')}
+            onClick={() => { setActiveTab('staff'); setConfirmDeleteKey(null); }}
             className={`py-1 px-2.5 text-xs font-semibold rounded transition ${
               activeTab === 'staff'
                 ? 'bg-slate-900 text-white'
@@ -246,7 +258,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
           <button
             type="button"
-            onClick={() => setActiveTab('departments')}
+            onClick={() => { setActiveTab('departments'); setConfirmDeleteKey(null); }}
             className={`py-1 px-2.5 text-xs font-semibold rounded transition ${
               activeTab === 'departments'
                 ? 'bg-slate-900 text-white'
@@ -567,13 +579,33 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     <td className="py-1.5 px-3 text-slate-600">{s.dept}</td>
                     <td className="py-1.5 px-3 text-slate-600">{s.collegeCode}</td>
                     <td className="py-1.5 px-3 text-center">
-                      <button
-                        type="button"
-                        onClick={() => handleDeleteItem('subjects', s.id)}
-                        className="text-slate-400 hover:text-rose-600 p-0.5"
-                      >
-                        <Trash2 className="w-3 h-3" />
-                      </button>
+                      {confirmDeleteKey === `subjects:${s.id}` ? (
+                        <div className="inline-flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteItem('subjects', s.id)}
+                            className="px-1.5 py-0.5 text-[10px] font-semibold bg-rose-600 hover:bg-rose-700 text-white rounded"
+                          >
+                            Delete
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteKey(null)}
+                            className="px-1.5 py-0.5 text-[10px] font-medium bg-slate-100 hover:bg-slate-200 text-slate-600 rounded"
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteKey(`subjects:${s.id}`)}
+                          className="text-slate-400 hover:text-rose-600 p-0.5"
+                          title="Delete subject"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                        </button>
+                      )}
                     </td>
                   </tr>
                 ))}
@@ -600,13 +632,33 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     <td className="py-1.5 px-3 text-slate-600">{st.collegeCode}</td>
                     <td className="py-1.5 px-3 text-slate-400 text-[11px]">{st.email || '—'}</td>
                     <td className="py-1.5 px-3 text-center">
-                      <button
-                        type="button"
-                        onClick={() => handleDeleteItem('staff', st.id)}
-                        className="text-slate-400 hover:text-rose-600 p-0.5"
-                      >
-                        <Trash2 className="w-3 h-3" />
-                      </button>
+                      {confirmDeleteKey === `staff:${st.id}` ? (
+                        <div className="inline-flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteItem('staff', st.id)}
+                            className="px-1.5 py-0.5 text-[10px] font-semibold bg-rose-600 hover:bg-rose-700 text-white rounded"
+                          >
+                            Delete
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteKey(null)}
+                            className="px-1.5 py-0.5 text-[10px] font-medium bg-slate-100 hover:bg-slate-200 text-slate-600 rounded"
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteKey(`staff:${st.id}`)}
+                          className="text-slate-400 hover:text-rose-600 p-0.5"
+                          title="Delete staff member"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                        </button>
+                      )}
                     </td>
                   </tr>
                 ))}
@@ -631,13 +683,33 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     <td className="py-1.5 px-3 text-slate-800">{d.name}</td>
                     <td className="py-1.5 px-3 text-slate-600">{d.collegeCode}</td>
                     <td className="py-1.5 px-3 text-center">
-                      <button
-                        type="button"
-                        onClick={() => handleDeleteItem('departments', d.id)}
-                        className="text-slate-400 hover:text-rose-600 p-0.5"
-                      >
-                        <Trash2 className="w-3 h-3" />
-                      </button>
+                      {confirmDeleteKey === `departments:${d.id}` ? (
+                        <div className="inline-flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteItem('departments', d.id)}
+                            className="px-1.5 py-0.5 text-[10px] font-semibold bg-rose-600 hover:bg-rose-700 text-white rounded"
+                          >
+                            Delete
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteKey(null)}
+                            className="px-1.5 py-0.5 text-[10px] font-medium bg-slate-100 hover:bg-slate-200 text-slate-600 rounded"
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteKey(`departments:${d.id}`)}
+                          className="text-slate-400 hover:text-rose-600 p-0.5"
+                          title="Delete department"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                        </button>
+                      )}
                     </td>
                   </tr>
                 ))}

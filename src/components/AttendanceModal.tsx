@@ -3,29 +3,34 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { ExaminerAttendance } from '../types/valuation';
-import { X, Users, Check, AlertCircle } from 'lucide-react';
+import { X, Users } from 'lucide-react';
 
 interface AttendanceModalProps {
   isOpen: boolean;
   onClose: () => void;
   attendance: ExaminerAttendance[];
-  onSaveAttendance: (updated: ExaminerAttendance[]) => void;
   academicNote: string;
-  onSaveNote: (note: string) => void;
+  onSave: (updatedAttendance: ExaminerAttendance[], updatedNote: string) => void;
 }
 
 export const AttendanceModal: React.FC<AttendanceModalProps> = ({
   isOpen,
   onClose,
   attendance,
-  onSaveAttendance,
   academicNote,
-  onSaveNote,
+  onSave,
 }) => {
   const [data, setData] = useState<ExaminerAttendance[]>(attendance);
   const [note, setNote] = useState(academicNote);
+
+  useEffect(() => {
+    if (isOpen) {
+      setData(attendance.map((a) => ({ ...a })));
+      setNote(academicNote || '');
+    }
+  }, [isOpen, attendance, academicNote]);
 
   if (!isOpen) return null;
 
@@ -39,8 +44,10 @@ export const AttendanceModal: React.FC<AttendanceModalProps> = ({
       const current = { ...copy[index], [field]: value };
 
       if (field === 'totalAssigned' || field === 'present') {
-        const total = Number(field === 'totalAssigned' ? value : current.totalAssigned) || 0;
-        const pres = Number(field === 'present' ? value : current.present) || 0;
+        const total = Math.max(0, Number(field === 'totalAssigned' ? value : current.totalAssigned) || 0);
+        const pres = Math.min(total, Math.max(0, Number(field === 'present' ? value : current.present) || 0));
+        current.totalAssigned = total;
+        current.present = pres;
         current.absent = Math.max(0, total - pres);
       }
 
@@ -50,8 +57,7 @@ export const AttendanceModal: React.FC<AttendanceModalProps> = ({
   };
 
   const handleSave = () => {
-    onSaveAttendance(data);
-    onSaveNote(note);
+    onSave(data, note);
     onClose();
   };
 

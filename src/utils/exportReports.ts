@@ -22,7 +22,9 @@ let cachedNaacLogoBase64: string | null = null;
 async function getBase64Image(url: string): Promise<string | null> {
   try {
     const res = await fetch(url);
+    if (!res.ok) return null;
     const blob = await res.blob();
+    if (!blob.type.startsWith('image/')) return null;
     return new Promise((resolve) => {
       const reader = new FileReader();
       reader.onloadend = () => resolve(reader.result as string);
@@ -32,6 +34,34 @@ async function getBase64Image(url: string): Promise<string | null> {
   } catch {
     return null;
   }
+}
+
+function escapeHtml(value: unknown): string {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function sanitizeUniqueSheetName(wb: XLSXStyle.WorkBook, rawName: string): string {
+  const cleaned = String(rawName || 'Sheet')
+    .replace(/[:\\/?*[\]]/g, '-')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const base = (cleaned || 'Sheet').slice(0, 31);
+  const existing = new Set(wb.SheetNames.map((n) => n.toLowerCase()));
+  if (!existing.has(base.toLowerCase())) return base;
+
+  let counter = 2;
+  while (counter < 1000) {
+    const suffix = ` (${counter})`;
+    const candidate = `${base.slice(0, Math.max(1, 31 - suffix.length))}${suffix}`;
+    if (!existing.has(candidate.toLowerCase())) return candidate;
+    counter += 1;
+  }
+  return `Sheet_${Date.now().toString().slice(-6)}`;
 }
 
 async function preloadLogos() {
@@ -388,7 +418,8 @@ function appendDayWorksheet(wb: XLSXStyle.WorkBook, dayData: DailyValuationDay):
     { wch: 24 }, // REMARKS
   ];
 
-  XLSX.utils.book_append_sheet(wb, ws, dayData.tabLabel || dayData.dateFormatted);
+  const sheetName = sanitizeUniqueSheetName(wb, dayData.tabLabel || dayData.dateFormatted || dayData.date);
+  XLSX.utils.book_append_sheet(wb, ws, sheetName);
 }
 
 /**
@@ -403,7 +434,7 @@ export function exportToExcel(dayData: DailyValuationDay): void {
 /**
  * Generates and downloads a multi-sheet Excel workbook (.xlsx) containing valuation reports for each date in the specified range.
  */
-export function exportRangeToExcel(allDays: DailyValuationDay[], fromDate: string, toDate: string): void {
+export function exportRangeToExcel(allDays: DailyValuationDay[], fromDate: string, toDate: string): boolean {
   const wb = XLSX.utils.book_new();
 
   const filteredDays = allDays
@@ -411,8 +442,7 @@ export function exportRangeToExcel(allDays: DailyValuationDay[], fromDate: strin
     .sort((a, b) => a.date.localeCompare(b.date));
 
   if (filteredDays.length === 0) {
-    alert('No valuation records found for the selected date range.');
-    return;
+    return false;
   }
 
   filteredDays.forEach((dayData) => {
@@ -421,6 +451,7 @@ export function exportRangeToExcel(allDays: DailyValuationDay[], fromDate: strin
 
   const rangeFilename = `Central_Valuation_Range_${fromDate}_to_${toDate}.xlsx`;
   XLSX.writeFile(wb, rangeFilename);
+  return true;
 }
 
 /**
@@ -642,7 +673,7 @@ export async function exportToWord(dayData: DailyValuationDay): Promise<void> {
     <html xmlns:o='urn:schemas-microsoft-com:office:office' xmlns:w='urn:schemas-microsoft-com:office:word' xmlns='http://www.w3.org/TR/REC-html40'>
     <head>
       <meta charset='utf-8'>
-      <title>Central Valuation Report - ${dayData.dateFormatted}</title>
+      <title>Central Valuation Report - ${escapeHtml(dayData.dateFormatted)}</title>
       <style>
         body { font-family: 'Calibri', 'Segoe UI', Arial, sans-serif; font-size: 11pt; color: #1e293b; margin: 20px; }
         .header { text-align: center; margin-bottom: 20px; border-bottom: 2px solid #1e3a8a; padding-bottom: 12px; }
@@ -674,8 +705,8 @@ export async function exportToWord(dayData: DailyValuationDay): Promise<void> {
               <p style="font-size: 9.5pt; color: #b45309; font-weight: bold; margin: 3px 0; text-transform: uppercase;">
                 Jaya Educational Trust • NAAC "A" Grade Accredited Institution • Approved by AICTE, Affiliated to Anna University
               </p>
-              <h2 style="font-size: 12pt; color: #334155; margin: 4px 0;">${dayData.examTitle}</h2>
-              <p style="font-size: 9.5pt; color: #64748b; margin: 2px 0;"><strong>Date of Valuation:</strong> ${dayData.dateFormatted}</p>
+              <h2 style="font-size: 12pt; color: #334155; margin: 4px 0;">${escapeHtml(dayData.examTitle)}</h2>
+              <p style="font-size: 9.5pt; color: #64748b; margin: 2px 0;"><strong>Date of Valuation:</strong> ${escapeHtml(dayData.dateFormatted)}</p>
             </td>
             <td class="logo-cell">
               ${cachedNaacLogoBase64 ? `<img src="${cachedNaacLogoBase64}" width="64" height="64" style="border-radius: 50%; object-fit: cover;" />` : ''}
@@ -701,11 +732,11 @@ export async function exportToWord(dayData: DailyValuationDay): Promise<void> {
   dayData.attendance.forEach((att) => {
     htmlContent += `
       <tr>
-        <td><strong>${att.collegeCode}</strong></td>
-        <td style="text-align: center;">${att.totalAssigned}</td>
-        <td style="text-align: center;">${att.present}</td>
-        <td style="text-align: center;">${att.absent}</td>
-        <td>${att.remarks || (att.absent === 0 ? 'Full Present' : `${att.absent} Absent`)}</td>
+        <td><strong>${escapeHtml(att.collegeCode)}</strong></td>
+        <td style="text-align: center;">${escapeHtml(att.totalAssigned)}</td>
+        <td style="text-align: center;">${escapeHtml(att.present)}</td>
+        <td style="text-align: center;">${escapeHtml(att.absent)}</td>
+        <td>${escapeHtml(att.remarks || (att.absent === 0 ? 'Full Present' : `${att.absent} Absent`))}</td>
       </tr>
     `;
   });
@@ -716,12 +747,12 @@ export async function exportToWord(dayData: DailyValuationDay): Promise<void> {
         <td style="text-align: center;">${summary.examinersTotal}</td>
         <td style="text-align: center;">${summary.examinersPresent}</td>
         <td style="text-align: center;">${summary.examinersAbsent}</td>
-        <td>${dayData.academicNote}</td>
+        <td>${escapeHtml(dayData.academicNote)}</td>
       </tr>
     </tbody>
   </table>
 
-  <h3 style="color: #334155; margin-top: 20px; margin-bottom: 6px;">2. College-Wise & Faculty Subject Valuation Details</h3>
+  <h3 style="color: #334155; margin-top: 20px; margin-bottom: 6px;">2. College-Wise &amp; Faculty Subject Valuation Details</h3>
   `;
 
   COLLEGES.forEach((college) => {
@@ -729,7 +760,7 @@ export async function exportToWord(dayData: DailyValuationDay): Promise<void> {
     const subtotal = calculateCollegeSubtotal(dayData.records, college.code);
 
     htmlContent += `
-      <div class="college-title">COLLEGE: ${college.fullName.toUpperCase()} (${college.code})</div>
+      <div class="college-title">COLLEGE: ${escapeHtml(college.fullName.toUpperCase())} (${escapeHtml(college.code)})</div>
       <table>
         <thead>
           <tr>
@@ -766,14 +797,14 @@ export async function exportToWord(dayData: DailyValuationDay): Promise<void> {
         htmlContent += `
           <tr>
             <td style="text-align: center;">${idx + 1}</td>
-            <td style="text-align: center;"><strong>${r.dept}</strong></td>
-            <td>${r.facultyName}</td>
-            <td><code>${formatSubjectCodesOnly(r.subjectCodes)}</code></td>
-            <td>${formatSubjectNamesOnly(r.subjectCodes)}</td>
-            <td style="text-align: center;">${r.paperIssued}</td>
-            <td style="text-align: center;"><strong>${r.paperCorrected}</strong></td>
-            <td style="text-align: center;">${r.timeIn || '-'}</td>
-            <td style="text-align: center;">${r.timeOut || '-'}</td>
+            <td style="text-align: center;"><strong>${escapeHtml(r.dept)}</strong></td>
+            <td>${escapeHtml(r.facultyName)}</td>
+            <td><code>${escapeHtml(formatSubjectCodesOnly(r.subjectCodes))}</code></td>
+            <td>${escapeHtml(formatSubjectNamesOnly(r.subjectCodes))}</td>
+            <td style="text-align: center;">${escapeHtml(r.paperIssued)}</td>
+            <td style="text-align: center;"><strong>${escapeHtml(r.paperCorrected)}</strong></td>
+            <td style="text-align: center;">${escapeHtml(r.timeIn || '-')}</td>
+            <td style="text-align: center;">${escapeHtml(r.timeOut || '-')}</td>
           </tr>
         `;
       });
@@ -804,7 +835,7 @@ export async function exportToWord(dayData: DailyValuationDay): Promise<void> {
         <tbody>
           <tr>
             <td style="text-align: center; background-color: #f8fafc;">
-              <strong>TOTAL PAPERS CORRECTED TODAY (${dayData.dateFormatted}):</strong>
+              <strong>TOTAL PAPERS CORRECTED TODAY (${escapeHtml(dayData.dateFormatted)}):</strong>
             </td>
             <td style="text-align: center; background-color: #f8fafc;">
               <strong style="color: #78350f;">${summary.totalCorrectedToday} / ${summary.totalIssuedToday}</strong> (${summary.completionPercentage}% Completed)
@@ -834,12 +865,12 @@ export async function exportToWord(dayData: DailyValuationDay): Promise<void> {
       <tr>
         <td style="width: 50%;">
           ________________________________________<br/>
-          <strong>${dayData.campOfficer || 'CAMP OFFICER CENTRAL VALUATION'}</strong><br/>
+          <strong>${escapeHtml(dayData.campOfficer || 'CAMP OFFICER CENTRAL VALUATION')}</strong><br/>
           Jaya Group Central Valuation Camp
         </td>
         <td style="width: 50%;">
           ________________________________________<br/>
-          <strong>${dayData.director || 'DIRECTOR (ACAD)'}</strong><br/>
+          <strong>${escapeHtml(dayData.director || 'DIRECTOR (ACAD)')}</strong><br/>
           Jaya Group of Engineering Colleges
         </td>
       </tr>

@@ -56,12 +56,10 @@ export const FacultyPersonalPortal: React.FC<FacultyPersonalPortalProps> = ({
   const [requestSentNotice, setRequestSentNotice] = useState(false);
 
   useEffect(() => {
-    let interval: NodeJS.Timeout;
-    if (isTimerRunning) {
-      interval = setInterval(() => {
-        setSessionSeconds((prev) => prev + 1);
-      }, 1000);
-    }
+    if (!isTimerRunning) return;
+    const interval: ReturnType<typeof setInterval> = setInterval(() => {
+      setSessionSeconds((prev) => prev + 1);
+    }, 1000);
     return () => clearInterval(interval);
   }, [isTimerRunning]);
 
@@ -81,12 +79,17 @@ export const FacultyPersonalPortal: React.FC<FacultyPersonalPortalProps> = ({
       Math.max(0, activeRecord.paperCorrected + delta)
     );
 
-    const isFinished = nextVal >= activeRecord.paperIssued;
+    const status =
+      activeRecord.paperIssued > 0 && nextVal >= activeRecord.paperIssued
+        ? 'Completed'
+        : nextVal > 0
+        ? 'In-Progress'
+        : 'Pending';
 
     onUpdateRecord({
       ...activeRecord,
       paperCorrected: nextVal,
-      status: isFinished ? 'Completed' : 'In-Progress',
+      status,
       updatedAt: new Date().toLocaleTimeString(),
     });
   };

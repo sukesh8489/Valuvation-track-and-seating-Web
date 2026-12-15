@@ -18,6 +18,8 @@ import {
   Check,
   ChevronDown,
   ChevronUp,
+  Pencil,
+  Trash2,
 } from 'lucide-react';
 
 interface ValuationTableProps {
@@ -34,7 +36,9 @@ export const ValuationTable: React.FC<ValuationTableProps> = ({
   dayData,
   catalog,
   onUpdateRecord,
+  onDeleteRecord,
   onAddRecordClick,
+  onEditRecordClick,
 }) => {
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedCollege, setSelectedCollege] = useState('ALL');
@@ -61,7 +65,7 @@ export const ValuationTable: React.FC<ValuationTableProps> = ({
   const handleQuickAddCorrected = (record: FacultyValuationRecord, delta: number) => {
     const newCorrected = Math.min(record.paperIssued, Math.max(0, record.paperCorrected + delta));
     const newStatus =
-      newCorrected >= record.paperIssued
+      record.paperIssued > 0 && newCorrected >= record.paperIssued
         ? 'Completed'
         : newCorrected > 0
         ? 'In-Progress'
@@ -79,7 +83,7 @@ export const ValuationTable: React.FC<ValuationTableProps> = ({
     onUpdateRecord({
       ...record,
       paperCorrected: record.paperIssued,
-      status: 'Completed',
+      status: record.paperIssued > 0 ? 'Completed' : 'Pending',
       updatedAt: new Date().toLocaleTimeString(),
     });
   };
@@ -162,7 +166,8 @@ export const ValuationTable: React.FC<ValuationTableProps> = ({
             collegeRecords,
             searchTerm,
             college.code,
-            selectedDept
+            selectedDept,
+            catalog
           );
           const subtotal = calculateCollegeSubtotal(dayData.records, college.code);
           const isCollapsed = !!collapsedColleges[college.code];
@@ -211,12 +216,13 @@ export const ValuationTable: React.FC<ValuationTableProps> = ({
                         <th className="py-2.5 px-3 text-center w-16">In</th>
                         <th className="py-2.5 px-3 text-center w-16">Out</th>
                         <th className="py-2.5 px-3 w-32">Remarks</th>
+                        <th className="py-2.5 px-3 text-center w-16">Actions</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
                       {filteredRecords.length === 0 ? (
                         <tr>
-                          <td colSpan={11} className="py-5 text-center text-slate-400 italic text-[11px]">
+                          <td colSpan={12} className="py-5 text-center text-slate-400 italic text-[11px]">
                             No valuation entries for {college.code}.
                           </td>
                         </tr>
@@ -323,6 +329,30 @@ export const ValuationTable: React.FC<ValuationTableProps> = ({
                               <td className="py-2 px-3 text-slate-500 text-[11px]">
                                 {r.remarks || (isDone ? 'Done' : 'Evaluating')}
                               </td>
+                              <td className="py-2 px-3 text-center">
+                                {!isNIL ? (
+                                  <div className="inline-flex items-center gap-1">
+                                    <button
+                                      type="button"
+                                      title="Edit valuation entry"
+                                      onClick={() => onEditRecordClick(r)}
+                                      className="p-1 text-slate-400 hover:text-slate-900 hover:bg-slate-100 rounded transition"
+                                    >
+                                      <Pencil className="w-3 h-3" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      title="Delete valuation entry"
+                                      onClick={() => onDeleteRecord(r.id)}
+                                      className="p-1 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded transition"
+                                    >
+                                      <Trash2 className="w-3 h-3" />
+                                    </button>
+                                  </div>
+                                ) : (
+                                  <span className="text-slate-300">—</span>
+                                )}
+                              </td>
                             </tr>
                           );
                         })
@@ -342,7 +372,7 @@ export const ValuationTable: React.FC<ValuationTableProps> = ({
                         <td className="py-2.5 px-3 text-center tabular-nums text-slate-600 font-mono">
                           {subtotal.completionRate}%
                         </td>
-                        <td colSpan={3} className="py-2.5 px-3 text-right text-slate-400 font-normal text-[11px]">
+                        <td colSpan={4} className="py-2.5 px-3 text-right text-slate-400 font-normal text-[11px]">
                           {subtotal.facultyCount} staff examiners
                         </td>
                       </tr>

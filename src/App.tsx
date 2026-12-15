@@ -57,7 +57,10 @@ export default function App() {
   const [valuationDays, setValuationDays] = useState<DailyValuationDay[]>(() => {
     try {
       const saved = localStorage.getItem(STORAGE_KEY_DAYS);
-      if (saved) return JSON.parse(saved);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+      }
     } catch {}
     return INITIAL_VALUATION_DAYS;
   });
@@ -66,7 +69,17 @@ export default function App() {
   const [catalog, setCatalog] = useState<CatalogState>(() => {
     try {
       const saved = localStorage.getItem(STORAGE_KEY_CATALOG);
-      if (saved) return JSON.parse(saved);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (
+          parsed &&
+          Array.isArray(parsed.subjects) &&
+          Array.isArray(parsed.staff) &&
+          Array.isArray(parsed.departments)
+        ) {
+          return parsed;
+        }
+      }
     } catch {}
     return INITIAL_CATALOG;
   });
@@ -83,6 +96,7 @@ export default function App() {
   const [dateModalMode, setDateModalMode] = useState<'edit' | 'add'>('edit');
   const [editingRecord, setEditingRecord] = useState<FacultyValuationRecord | null>(null);
   const [modalDefaultCollege, setModalDefaultCollege] = useState('JEC');
+  const [pendingDeleteRecordId, setPendingDeleteRecordId] = useState<string | null>(null);
 
   // Load from backend on start
   useEffect(() => {
@@ -138,83 +152,92 @@ export default function App() {
     } catch {}
   }, [catalog]);
 
-  // Current selected valuation day data
+  // Keep currentDate synced whenever valuationDays changes
+  useEffect(() => {
+    if (valuationDays.length > 0 && !valuationDays.some((d) => d.date === currentDate)) {
+      setCurrentDate(valuationDays[0].date);
+    }
+  }, [valuationDays, currentDate]);
+
+  // Current selected valuation day data (guaranteed non-undefined)
   const currentDayData =
-    valuationDays.find((d) => d.date === currentDate) || valuationDays[0];
+    valuationDays.find((d) => d.date === currentDate) || valuationDays[0] || INITIAL_VALUATION_DAYS[0];
+  const activeDate = currentDayData.date;
 
   // Valuation Records Handlers
   const handleUpdateRecord = async (updated: FacultyValuationRecord) => {
     setValuationDays((prevDays) =>
       prevDays.map((day) => {
-        if (day.date !== currentDate) return day;
+        if (day.date !== activeDate) return day;
         return {
           ...day,
           records: day.records.map((r) => (r.id === updated.id ? updated : r)),
         };
       })
     );
-    await saveValuationRecord(currentDate, updated);
+    await saveValuationRecord(activeDate, updated);
   };
 
-  const handleDeleteRecord = async (recordId: string) => {
-    if (!window.confirm('Delete this faculty valuation entry?')) return;
+  const handleDeleteRecord = (recordId: string) => {
+    setPendingDeleteRecordId(recordId);
+  };
+
+  const confirmDeleteRecord = async () => {
+    if (!pendingDeleteRecordId) return;
+    const recordId = pendingDeleteRecordId;
+    setPendingDeleteRecordId(null);
     setValuationDays((prevDays) =>
       prevDays.map((day) => {
-        if (day.date !== currentDate) return day;
+        if (day.date !== activeDate) return day;
         return {
           ...day,
           records: day.records.filter((r) => r.id !== recordId),
         };
       })
     );
-    await deleteValuationRecord(currentDate, recordId);
+    await deleteValuationRecord(activeDate, recordId);
   };
 
   const handleSaveNewOrEditRecord = async (record: FacultyValuationRecord) => {
+    const exists = currentDayData.records.some((r) => r.id === record.id);
+    const collegeExistingCount = currentDayData.records.filter(
+      (r) => r.collegeCode === record.collegeCode && r.facultyName !== 'NIL'
+    ).length;
+    const normalizedRecord: FacultyValuationRecord = {
+      ...record,
+      date: activeDate,
+      sNo: exists ? record.sNo : collegeExistingCount + 1,
+    };
+
     setValuationDays((prevDays) =>
       prevDays.map((day) => {
-        if (day.date !== currentDate) return day;
-        const exists = day.records.some((r) => r.id === record.id);
-        const newRecords = exists
-          ? day.records.map((r) => (r.id === record.id ? record : r))
-          : [...day.records, record];
+        if (day.date !== activeDate) return day;
+        const alreadyExists = day.records.some((r) => r.id === normalizedRecord.id);
+        const newRecords = alreadyExists
+          ? day.records.map((r) => (r.id === normalizedRecord.id ? normalizedRecord : r))
+          : [...day.records, normalizedRecord];
         return {
           ...day,
           records: newRecords,
         };
       })
     );
-    await saveValuationRecord(currentDate, record);
+    await saveValuationRecord(activeDate, normalizedRecord);
   };
 
-  const handleSaveAttendance = async (newAttendance: ExaminerAttendance[]) => {
-    let updatedDay: DailyValuationDay | null = null;
+  const handleSaveAttendanceAndNote = async (
+    newAttendance: ExaminerAttendance[],
+    newNote: string
+  ) => {
+    const updatedDay: DailyValuationDay = {
+      ...currentDayData,
+      attendance: newAttendance,
+      academicNote: newNote,
+    };
     setValuationDays((prevDays) =>
-      prevDays.map((day) => {
-        if (day.date !== currentDate) return day;
-        updatedDay = {
-          ...day,
-          attendance: newAttendance,
-        };
-        return updatedDay;
-      })
+      prevDays.map((day) => (day.date === activeDate ? updatedDay : day))
     );
-    if (updatedDay) await saveValuationDay(updatedDay);
-  };
-
-  const handleSaveNote = async (newNote: string) => {
-    let updatedDay: DailyValuationDay | null = null;
-    setValuationDays((prevDays) =>
-      prevDays.map((day) => {
-        if (day.date !== currentDate) return day;
-        updatedDay = {
-          ...day,
-          academicNote: newNote,
-        };
-        return updatedDay;
-      })
-    );
-    if (updatedDay) await saveValuationDay(updatedDay);
+    await saveValuationDay(updatedDay);
   };
 
   // Date Operations: Edit, Add, Delete
@@ -229,15 +252,24 @@ export default function App() {
   };
 
   const handleSaveDay = async (updatedDay: DailyValuationDay) => {
+    const oldDate = currentDayData.date;
     setValuationDays((prev) =>
-      prev.map((d) => (d.date === currentDayData.date ? updatedDay : d))
+      prev.map((d) => (d.date === oldDate ? updatedDay : d))
     );
     setCurrentDate(updatedDay.date);
     await saveValuationDay(updatedDay);
+    if (oldDate !== updatedDay.date) {
+      await deleteValuationDay(oldDate);
+    }
   };
 
   const handleAddDay = async (newDay: DailyValuationDay) => {
-    setValuationDays((prev) => [...prev, newDay]);
+    setValuationDays((prev) => {
+      if (prev.some((d) => d.date === newDay.date)) {
+        return prev.map((d) => (d.date === newDay.date ? newDay : d));
+      }
+      return [...prev, newDay];
+    });
     setCurrentDate(newDay.date);
     await saveValuationDay(newDay);
   };
@@ -270,7 +302,7 @@ export default function App() {
       timeOut: '4:30 PM',
       remarks: 'Additional requested bundle',
       status: 'In-Progress',
-      date: currentDate,
+      date: activeDate,
     };
     handleSaveNewOrEditRecord(newRecord);
   };
@@ -304,12 +336,15 @@ export default function App() {
       {/* Top Header Navbar with Excel-Style Highlighted Valuation Date Tabs */}
       <Navbar
         days={valuationDays}
-        currentDate={currentDate}
+        currentDate={activeDate}
         onSelectDate={setCurrentDate}
         onOpenAddDate={handleOpenAddDate}
         onOpenEditDate={handleOpenEditDate}
         currentUser={currentUser}
-        onLogout={() => setCurrentUser(null)}
+        onLogout={() => {
+          setCurrentUser(null);
+          setActiveView('dashboard');
+        }}
         activeView={activeView}
         onChangeView={setActiveView}
         currentDayData={currentDayData}
@@ -355,7 +390,7 @@ export default function App() {
           />
         )}
 
-        {activeView === 'admin-panel' && (
+        {activeView === 'admin-panel' && currentUser.isAdmin && (
           <AdminPanel
             currentUser={currentUser}
             catalog={catalog}
@@ -371,12 +406,14 @@ export default function App() {
         mode={dateModalMode}
         onClose={() => setIsDateModalOpen(false)}
         currentDay={currentDayData}
+        existingDates={valuationDays.map((d) => d.date)}
         onSaveDay={handleSaveDay}
         onAddDay={handleAddDay}
         onDeleteDay={async (d) => {
           const remainingDays = valuationDays.filter((day) => day.date !== d);
+          if (remainingDays.length === 0) return;
           setValuationDays(remainingDays);
-          setCurrentDate(remainingDays[0]?.date || '');
+          setCurrentDate(remainingDays[0].date);
           await deleteValuationDay(d);
         }}
         totalDaysCount={valuationDays.length}
@@ -389,7 +426,7 @@ export default function App() {
         onSave={handleSaveNewOrEditRecord}
         editingRecord={editingRecord}
         defaultCollege={modalDefaultCollege}
-        currentDate={currentDate}
+        currentDate={activeDate}
         catalog={catalog}
       />
 
@@ -398,9 +435,8 @@ export default function App() {
         isOpen={isAttendanceModalOpen}
         onClose={() => setIsAttendanceModalOpen(false)}
         attendance={currentDayData.attendance}
-        onSaveAttendance={handleSaveAttendance}
         academicNote={currentDayData.academicNote}
-        onSaveNote={handleSaveNote}
+        onSave={handleSaveAttendanceAndNote}
       />
 
       {/* Admin Login Modal (ID & Password) */}
@@ -409,6 +445,36 @@ export default function App() {
         onClose={() => setIsAdminLoginModalOpen(false)}
         onSuccess={handleAdminAuthSuccess}
       />
+
+      {/* In-App Delete Record Confirmation Modal */}
+      {pendingDeleteRecordId && (
+        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-2xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-xl max-w-sm w-full p-5 shadow-xl border border-slate-200 space-y-4 text-xs">
+            <div>
+              <h3 className="text-sm font-bold text-slate-900">Delete Valuation Entry?</h3>
+              <p className="text-slate-600 mt-1 leading-relaxed">
+                This will permanently remove this faculty valuation entry from {currentDayData.dateFormatted}.
+              </p>
+            </div>
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
+              <button
+                type="button"
+                onClick={() => setPendingDeleteRecordId(null)}
+                className="px-3.5 py-1.5 border border-slate-300 rounded-lg font-semibold text-slate-700 hover:bg-slate-50 transition"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={confirmDeleteRecord}
+                className="px-3.5 py-1.5 bg-rose-600 hover:bg-rose-700 text-white rounded-lg font-semibold transition"
+              >
+                Delete Entry
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Minimal Footer */}
       <footer className="bg-white border-t border-slate-200 mt-8 py-3 text-center text-[11px] text-slate-400">

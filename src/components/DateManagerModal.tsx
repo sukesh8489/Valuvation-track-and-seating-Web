@@ -12,6 +12,7 @@ interface DateManagerModalProps {
   mode: 'edit' | 'add';
   onClose: () => void;
   currentDay: DailyValuationDay;
+  existingDates?: string[];
   onSaveDay: (updatedDay: DailyValuationDay) => void;
   onAddDay: (newDay: DailyValuationDay) => void;
   onDeleteDay: (date: string) => void;
@@ -23,6 +24,7 @@ export const DateManagerModal: React.FC<DateManagerModalProps> = ({
   mode,
   onClose,
   currentDay,
+  existingDates = [],
   onSaveDay,
   onAddDay,
   onDeleteDay,
@@ -36,6 +38,7 @@ export const DateManagerModal: React.FC<DateManagerModalProps> = ({
   const [director, setDirector] = useState(currentDay.director);
   const [academicNote, setAcademicNote] = useState(currentDay.academicNote);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [dateError, setDateError] = useState('');
 
   useEffect(() => {
     if (mode === 'edit') {
@@ -47,6 +50,7 @@ export const DateManagerModal: React.FC<DateManagerModalProps> = ({
       setDirector(currentDay.director);
       setAcademicNote(currentDay.academicNote);
       setConfirmDelete(false);
+      setDateError('');
     } else {
       // Add mode defaults
       const nextDate = new Date();
@@ -63,6 +67,7 @@ export const DateManagerModal: React.FC<DateManagerModalProps> = ({
       setDirector('DIRECTOR (ACAD)');
       setAcademicNote('Allocated staff according to their academic schedule.');
       setConfirmDelete(false);
+      setDateError('');
     }
   }, [isOpen, mode, currentDay]);
 
@@ -70,6 +75,7 @@ export const DateManagerModal: React.FC<DateManagerModalProps> = ({
 
   const handleDateChange = (newDateStr: string) => {
     setDate(newDateStr);
+    setDateError('');
     const parts = newDateStr.split('-');
     if (parts.length === 3) {
       const y = parts[0];
@@ -82,53 +88,51 @@ export const DateManagerModal: React.FC<DateManagerModalProps> = ({
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!date.trim()) return;
+    const trimmedDate = date.trim();
+    if (!trimmedDate) return;
+
+    if (mode === 'add' && existingDates.includes(trimmedDate)) {
+      setDateError('This valuation date already exists. Please choose another date.');
+      return;
+    }
+    if (mode === 'edit' && trimmedDate !== currentDay.date && existingDates.includes(trimmedDate)) {
+      setDateError('Another valuation sheet already uses this date.');
+      return;
+    }
 
     if (mode === 'edit') {
       onSaveDay({
         ...currentDay,
-        date: date.trim(),
-        tabLabel: tabLabel.trim() || date.trim(),
-        dateFormatted: dateFormatted.trim() || date.trim(),
+        date: trimmedDate,
+        tabLabel: tabLabel.trim() || trimmedDate,
+        dateFormatted: dateFormatted.trim() || trimmedDate,
         examTitle: examTitle.trim(),
         campOfficer: campOfficer.trim(),
         director: director.trim(),
         academicNote: academicNote.trim(),
       });
     } else {
+      const currentDayCorrected = currentDay.records.reduce(
+        (acc, r) => acc + (Number(r.paperCorrected) || 0),
+        0
+      );
       const newDay: DailyValuationDay = {
-        date: date.trim(),
-        tabLabel: tabLabel.trim() || date.trim(),
-        dateFormatted: dateFormatted.trim() || date.trim(),
+        date: trimmedDate,
+        tabLabel: tabLabel.trim() || trimmedDate,
+        dateFormatted: dateFormatted.trim() || trimmedDate,
         examTitle: examTitle.trim() || 'CENTRAL VALUATION',
         category: 'CENTRAL VALUATION',
         campOfficer: campOfficer.trim() || 'CAMP OFFICER',
         director: director.trim() || 'DIRECTOR (ACAD)',
         academicNote: academicNote.trim() || 'Allocated per academic schedule.',
-        previousCumulativeTotal: currentDay.previousCumulativeTotal + 863,
+        previousCumulativeTotal: (Number(currentDay.previousCumulativeTotal) || 0) + currentDayCorrected,
         attendance: [
           { collegeCode: 'JEC', totalAssigned: 12, present: 12, absent: 0, remarks: '' },
           { collegeCode: 'JSEC', totalAssigned: 6, present: 6, absent: 0, remarks: '' },
           { collegeCode: 'JCET', totalAssigned: 2, present: 2, absent: 0, remarks: '' },
           { collegeCode: 'JIT', totalAssigned: 2, present: 2, absent: 0, remarks: '' },
         ],
-        records: [
-          {
-            id: `rec-${Date.now()}-1`,
-            collegeCode: 'JEC',
-            sNo: 1,
-            dept: 'CSE',
-            facultyName: 'Dr. N. SENTHIL KUMAR',
-            subjectCodes: ['CS3491-AI'],
-            paperIssued: 60,
-            paperCorrected: 0,
-            timeIn: '9:00 AM',
-            timeOut: '3:30 PM',
-            remarks: 'New bundle',
-            status: 'In-Progress',
-            date: date.trim(),
-          },
-        ],
+        records: [],
       };
       onAddDay(newDay);
     }
@@ -174,6 +178,9 @@ export const DateManagerModal: React.FC<DateManagerModalProps> = ({
               onChange={(e) => handleDateChange(e.target.value)}
               className="w-full px-2 py-1 text-xs border border-slate-300 rounded font-mono bg-white"
             />
+            {dateError && (
+              <p className="mt-1 text-[11px] font-medium text-rose-600">{dateError}</p>
+            )}
           </div>
 
           <div className="grid grid-cols-2 gap-2">

@@ -7,6 +7,7 @@ import { CatalogDepartment, CatalogStaff, CatalogState, CatalogSubject, DailyVal
 import { INITIAL_CATALOG } from '../data/initialCatalog';
 import { INITIAL_VALUATION_DAYS } from '../data/initialData';
 import { authenticateWithIdAndPass } from '../utils/authCredentials';
+import { parseBulkDepartments, parseBulkStaff, parseBulkSubjects } from '../utils/bulkPasteParser';
 
 const BASE_URL = '';
 
@@ -189,7 +190,8 @@ export async function bulkImportCatalog(
   type: 'subjects' | 'staff' | 'departments',
   rawText: string,
   defaultCollege: string,
-  defaultDept?: string
+  defaultDept?: string,
+  currentCatalog?: CatalogState
 ): Promise<{ success: boolean; addedCount: number; catalog?: CatalogState }> {
   try {
     const res = await fetch(`${BASE_URL}/api/catalog/bulk-import`, {
@@ -197,11 +199,48 @@ export async function bulkImportCatalog(
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ type, rawText, defaultCollege, defaultDept }),
     });
-    return await res.json();
+    if (res.ok) {
+      const data = await res.json();
+      if (data && typeof data.success === 'boolean') return data;
+    }
   } catch (err) {
     console.warn('Bulk import fallback:', err);
-    return { success: false, addedCount: 0 };
   }
+
+  // Client-side fallback for static deployments without Express
+  const baseCatalog: CatalogState = currentCatalog
+    ? {
+        subjects: [...currentCatalog.subjects],
+        staff: [...currentCatalog.staff],
+        departments: [...currentCatalog.departments],
+      }
+    : {
+        subjects: [...INITIAL_CATALOG.subjects],
+        staff: [...INITIAL_CATALOG.staff],
+        departments: [...INITIAL_CATALOG.departments],
+      };
+
+  const now = Date.now();
+  let addedCount = 0;
+
+  if (type === 'subjects') {
+    const parsed = parseBulkSubjects(rawText, defaultDept || 'CSE', defaultCollege || 'JEC');
+    const newItems = parsed.map((p, idx) => ({ id: `sub-${now}-${idx}`, ...p }));
+    baseCatalog.subjects.push(...newItems);
+    addedCount = newItems.length;
+  } else if (type === 'staff') {
+    const parsed = parseBulkStaff(rawText, defaultDept || 'CSE', defaultCollege || 'JEC');
+    const newItems = parsed.map((p, idx) => ({ id: `staff-${now}-${idx}`, ...p }));
+    baseCatalog.staff.push(...newItems);
+    addedCount = newItems.length;
+  } else if (type === 'departments') {
+    const parsed = parseBulkDepartments(rawText, defaultCollege || 'JEC');
+    const newItems = parsed.map((p, idx) => ({ id: `dept-${now}-${idx}`, ...p }));
+    baseCatalog.departments.push(...newItems);
+    addedCount = newItems.length;
+  }
+
+  return { success: addedCount > 0, addedCount, catalog: baseCatalog };
 }
 
 export async function deleteCatalogItem(type: 'subjects' | 'staff' | 'departments', id: string): Promise<boolean> {
@@ -288,12 +327,14 @@ export function subscribeToRealtimeEvents(
   let closed = false;
   let retryTimer: ReturnType<typeof setTimeout> | null = null;
   let hasConnectedOnce = false;
+  let consecutiveFailures = 0;
 
   const connect = () => {
     if (closed) return;
     try {
       eventSource = new EventSource('/api/events');
       eventSource.onopen = () => {
+        consecutiveFailures = 0;
         if (hasConnectedOnce && onReconnect) {
           onReconnect();
         }
@@ -310,12 +351,19 @@ export function subscribeToRealtimeEvents(
       eventSource.onerror = () => {
         eventSource?.close();
         eventSource = null;
+        consecutiveFailures += 1;
+        // Stop retrying if SSE endpoint is absent (e.g., static hosting without Express)
+        if (!hasConnectedOnce && consecutiveFailures >= 3) {
+          return;
+        }
         if (!closed) {
-          retryTimer = setTimeout(connect, 2500);
+          const delay = Math.min(30000, 2500 * Math.pow(1.5, Math.min(consecutiveFailures - 1, 5)));
+          retryTimer = setTimeout(connect, delay);
         }
       };
     } catch {
-      if (!closed) {
+      consecutiveFailures += 1;
+      if (!closed && (hasConnectedOnce || consecutiveFailures < 3)) {
         retryTimer = setTimeout(connect, 2500);
       }
     }

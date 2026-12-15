@@ -465,10 +465,13 @@ export function createSeatingDepartmentInDb(input: {
     return { ok: false, status: 409, error: `Department ${code} already exists` };
   }
 
-  const id =
+  let id =
     input.id && /^[a-zA-Z0-9_-]+$/.test(String(input.id))
       ? String(input.id).slice(0, 128)
       : makeSafeId('dept');
+  if (db.prepare('SELECT id FROM seating_departments WHERE id = ?').get(id)) {
+    id = makeSafeId('dept');
+  }
   const maxOrderRow = db
     .prepare('SELECT COALESCE(MAX(sort_order), -1) AS max_order FROM seating_departments')
     .get() as { max_order: number };
@@ -560,6 +563,7 @@ export function addSeatingStudentsInDb(
     const checkExists = db.prepare(
       'SELECT id FROM seating_students WHERE UPPER(dept_code) = ? AND semester = ? AND UPPER(roll_number) = ?'
     );
+    const checkIdExists = db.prepare('SELECT id FROM seating_students WHERE id = ?');
     const insertStmt = db.prepare(
       `INSERT INTO seating_students (id, dept_code, semester, roll_number, student_name, passed_out_year, updated_at)
        VALUES (?, ?, ?, ?, ?, ?, ?)`
@@ -580,10 +584,13 @@ export function addSeatingStudentsInDb(
         continue;
       }
 
-      const id =
+      let id =
         item?.id && /^[a-zA-Z0-9_-]+$/.test(String(item.id))
           ? String(item.id).slice(0, 128)
           : makeSafeId('stud');
+      if (checkIdExists.get(id)) {
+        id = makeSafeId('stud');
+      }
 
       insertStmt.run(id, deptCode, semester, rollNumber, studentName, passedOutYear || null, now);
       added.push({
@@ -627,6 +634,25 @@ export function updateSeatingStudentInDb(
     .trim()
     .toUpperCase()
     .slice(0, 50);
+  if (!rollNumber) {
+    return { ok: false, status: 400, error: 'Roll number is required' };
+  }
+
+  const duplicate = db
+    .prepare(
+      'SELECT id FROM seating_students WHERE UPPER(dept_code) = ? AND semester = ? AND UPPER(roll_number) = ? AND id != ?'
+    )
+    .get(existing.dept_code.trim().toUpperCase(), existing.semester, rollNumber, id) as
+    | { id: string }
+    | undefined;
+  if (duplicate) {
+    return {
+      ok: false,
+      status: 409,
+      error: `Roll number ${rollNumber} already exists in ${existing.dept_code} (Semester ${existing.semester})`,
+    };
+  }
+
   const studentName = String(input.studentName ?? existing.student_name ?? '')
     .trim()
     .slice(0, 120);
@@ -743,13 +769,17 @@ export function syncSeatingStateInDb(payload: {
         db.prepare('DELETE FROM seating_departments').run();
       }
 
+      const checkDeptIdConflict = db.prepare(
+        'SELECT id FROM seating_departments WHERE id = ? AND UPPER(code) != ?'
+      );
       const upsertDept = db.prepare(
         `INSERT INTO seating_departments (id, code, name, sort_order, updated_at)
          VALUES (?, ?, ?, ?, ?)
          ON CONFLICT(code) DO UPDATE SET name = excluded.name, updated_at = excluded.updated_at`
       );
       incomingDepts.forEach((d, idx) => {
-        upsertDept.run(d.id, d.code, d.name, idx, now);
+        const safeId = checkDeptIdConflict.get(d.id, d.code) ? makeSafeId('dept') : d.id;
+        upsertDept.run(safeId, d.code, d.name, idx, now);
       });
     }
 
@@ -776,6 +806,9 @@ export function syncSeatingStateInDb(payload: {
         db.prepare('DELETE FROM seating_students').run();
       }
 
+      const checkStudIdConflict = db.prepare(
+        'SELECT id FROM seating_students WHERE id = ? AND NOT (UPPER(dept_code) = ? AND semester = ? AND UPPER(roll_number) = ?)'
+      );
       const upsertStudent = db.prepare(
         `INSERT INTO seating_students (id, dept_code, semester, roll_number, student_name, passed_out_year, updated_at)
          VALUES (?, ?, ?, ?, ?, ?, ?)
@@ -785,7 +818,10 @@ export function syncSeatingStateInDb(payload: {
            updated_at = excluded.updated_at`
       );
       for (const s of incomingStudents) {
-        upsertStudent.run(s.id, s.deptCode, s.semester, s.rollNumber, s.studentName, s.passedOutYear, now);
+        const safeId = checkStudIdConflict.get(s.id, s.deptCode, s.semester, s.rollNumber)
+          ? makeSafeId('stud')
+          : s.id;
+        upsertStudent.run(safeId, s.deptCode, s.semester, s.rollNumber, s.studentName, s.passedOutYear, now);
       }
     }
 

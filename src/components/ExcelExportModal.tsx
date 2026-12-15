@@ -3,9 +3,9 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { DailyValuationDay } from '../types/valuation';
-import { FileSpreadsheet, Calendar, X, Download } from 'lucide-react';
+import { FileSpreadsheet, Calendar, X, Download, AlertCircle } from 'lucide-react';
 
 interface ExcelExportModalProps {
   isOpen: boolean;
@@ -28,16 +28,44 @@ export const ExcelExportModal: React.FC<ExcelExportModalProps> = ({
   const [exportMode, setExportMode] = useState<'current' | 'range'>('current');
   const [fromDate, setFromDate] = useState(sortedDays[0]?.date || currentDate);
   const [toDate, setToDate] = useState(sortedDays[sortedDays.length - 1]?.date || currentDate);
+  const [validationError, setValidationError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (isOpen) {
+      const sorted = [...days].sort((a, b) => a.date.localeCompare(b.date));
+      setFromDate(sorted[0]?.date || currentDate);
+      setToDate(sorted[sorted.length - 1]?.date || currentDate);
+      setValidationError(null);
+    }
+  }, [isOpen, days, currentDate]);
 
   if (!isOpen) return null;
 
   const handleExportSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    setValidationError(null);
+
     if (exportMode === 'current') {
       onExportCurrent();
-    } else {
-      onExportRange(fromDate, toDate);
+      onClose();
+      return;
     }
+
+    if (!fromDate || !toDate) {
+      setValidationError('Please select both From Date and To Date.');
+      return;
+    }
+    if (fromDate > toDate) {
+      setValidationError('From Date must be on or before To Date.');
+      return;
+    }
+    const matchingDays = days.filter((d) => d.date >= fromDate && d.date <= toDate);
+    if (matchingDays.length === 0) {
+      setValidationError('No valuation sheets found within the selected date range.');
+      return;
+    }
+
+    onExportRange(fromDate, toDate);
     onClose();
   };
 
@@ -110,7 +138,10 @@ export const ExcelExportModal: React.FC<ExcelExportModalProps> = ({
                 <input
                   type="date"
                   value={fromDate}
-                  onChange={(e) => setFromDate(e.target.value)}
+                  onChange={(e) => {
+                    setFromDate(e.target.value);
+                    setValidationError(null);
+                  }}
                   className="w-full p-2 border border-slate-300 rounded bg-white text-xs font-mono focus:outline-none focus:ring-1 focus:ring-emerald-600"
                 />
               </div>
@@ -123,10 +154,20 @@ export const ExcelExportModal: React.FC<ExcelExportModalProps> = ({
                 <input
                   type="date"
                   value={toDate}
-                  onChange={(e) => setToDate(e.target.value)}
+                  onChange={(e) => {
+                    setToDate(e.target.value);
+                    setValidationError(null);
+                  }}
                   className="w-full p-2 border border-slate-300 rounded bg-white text-xs font-mono focus:outline-none focus:ring-1 focus:ring-emerald-600"
                 />
               </div>
+            </div>
+          )}
+
+          {validationError && (
+            <div className="p-2.5 bg-rose-50 border border-rose-200 text-rose-700 rounded flex items-center gap-2 text-xs font-medium">
+              <AlertCircle className="w-4 h-4 shrink-0" />
+              <span>{validationError}</span>
             </div>
           )}
 

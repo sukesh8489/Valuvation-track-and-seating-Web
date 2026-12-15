@@ -1467,6 +1467,20 @@ export const SittingArrangementView: React.FC<SittingArrangementViewProps> = ({
     const isPassedOut = Number(editingStudent.semester) === PASSED_OUT_SEMESTER;
     const passedOutYear = isPassedOut ? editPassedOutYearInput.trim() : undefined;
 
+    const duplicateRoll = students.some(
+      (s) =>
+        s.id !== editingStudent.id &&
+        s.deptCode.trim().toUpperCase() === editingStudent.deptCode.trim().toUpperCase() &&
+        Number(s.semester) === Number(editingStudent.semester) &&
+        s.rollNumber.trim().toUpperCase() === rollNumber
+    );
+    if (duplicateRoll) {
+      showTempFeedback(
+        `Roll number "${rollNumber}" already exists in ${editingStudent.deptCode} (${formatSemesterLabel(Number(editingStudent.semester))}).`
+      );
+      return;
+    }
+
     const updatedStudent: SeatingStudent = {
       ...editingStudent,
       rollNumber,
@@ -2967,9 +2981,20 @@ export const SittingArrangementView: React.FC<SittingArrangementViewProps> = ({
     }
   };
 
-  const sanitizeSheetName = (prefix: string, roomNo: string) => {
-    const clean = (roomNo || 'Room').replace(/[:\\/?*[\]]/g, '_').trim();
-    return `${prefix}_${clean}`.slice(0, 31);
+  const getUniqueSheetName = (wb: XLSXStyle.WorkBook, prefix: string, roomNo: string) => {
+    const clean = (roomNo || 'Room').replace(/[:\\/?*[\]]/g, '_').trim() || 'Room';
+    const base = `${prefix}_${clean}`.slice(0, 31);
+    const existing = new Set(wb.SheetNames.map((n) => n.toLowerCase()));
+    if (!existing.has(base.toLowerCase())) return base;
+
+    let counter = 2;
+    while (counter < 1000) {
+      const suffix = `_${counter}`;
+      const candidate = `${base.slice(0, Math.max(1, 31 - suffix.length))}${suffix}`;
+      if (!existing.has(candidate.toLowerCase())) return candidate;
+      counter += 1;
+    }
+    return `${prefix}_${Date.now().toString().slice(-6)}`.slice(0, 31);
   };
 
   // Single Room PDF Export: Page 1 = Room Front Page, Page 2 = Room Seating Arrangement
@@ -3015,12 +3040,12 @@ export const SittingArrangementView: React.FC<SittingArrangementViewProps> = ({
 
     generatedRooms.forEach((room) => {
       const { ws: frontWs } = buildFrontPageWorksheet([room], isInternal);
-      XLSX.utils.book_append_sheet(wb, frontWs, sanitizeSheetName('Front', room.roomNo));
+      XLSX.utils.book_append_sheet(wb, frontWs, getUniqueSheetName(wb, 'Front', room.roomNo));
     });
 
     generatedRooms.forEach((room) => {
       const ws = buildRoomWorksheet(room, isInternal, headerConfig);
-      XLSX.utils.book_append_sheet(wb, ws, sanitizeSheetName('Room', room.roomNo));
+      XLSX.utils.book_append_sheet(wb, ws, getUniqueSheetName(wb, 'Room', room.roomNo));
     });
 
     saveWorkbookA4Landscape(wb, `All_Rooms_Seating_Arrangement.xlsx`);
@@ -3033,9 +3058,9 @@ export const SittingArrangementView: React.FC<SittingArrangementViewProps> = ({
     const isInternal = isInternalExam(examType);
     const wb = XLSX.utils.book_new();
     const { ws: frontWs } = buildFrontPageWorksheet([room], isInternal);
-    XLSX.utils.book_append_sheet(wb, frontWs, sanitizeSheetName('Front', room.roomNo));
+    XLSX.utils.book_append_sheet(wb, frontWs, getUniqueSheetName(wb, 'Front', room.roomNo));
     const ws = buildRoomWorksheet(room, isInternal, headerConfig);
-    XLSX.utils.book_append_sheet(wb, ws, sanitizeSheetName('Room', room.roomNo));
+    XLSX.utils.book_append_sheet(wb, ws, getUniqueSheetName(wb, 'Room', room.roomNo));
     saveWorkbookA4Landscape(wb, `Seating_Arrangement_Room_${room.roomNo}.xlsx`);
   };
 

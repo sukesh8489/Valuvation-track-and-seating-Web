@@ -128,6 +128,9 @@ export async function testFirestoreConnection(): Promise<boolean> {
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
     return false;
   }
+  if (!auth.currentUser) {
+    return true;
+  }
 
   const probe = async () => {
     await getDocFromServer(doc(db, 'test', 'connection'));
@@ -143,23 +146,13 @@ export async function testFirestoreConnection(): Promise<boolean> {
         await new Promise((resolve) => setTimeout(resolve, 1500));
         await probe();
         return true;
-      } catch (retryError) {
-        if (
-          retryError instanceof Error &&
-          retryError.message.includes('the client is offline') &&
-          (typeof navigator === 'undefined' || navigator.onLine !== false)
-        ) {
-          console.error('Please check your Firebase configuration.');
-          return false;
-        }
-        return true;
+      } catch {
+        return false;
       }
     }
     return true;
   }
 }
-
-testFirestoreConnection();
 
 export function sanitizeFirestoreId(rawId: string, prefix: string): string {
   const cleaned = String(rawId || '')

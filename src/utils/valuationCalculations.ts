@@ -3,7 +3,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { ExaminerAttendance, FacultyValuationRecord } from '../types/valuation';
+import { CatalogState, ExaminerAttendance, FacultyValuationRecord } from '../types/valuation';
+import { getSubjectFullName } from './subjectLookup';
 
 export interface CollegeSubtotal {
   collegeCode: string;
@@ -141,7 +142,8 @@ export function filterValuationRecords(
   records: FacultyValuationRecord[],
   searchTerm: string,
   selectedCollege: string,
-  selectedDept: string
+  selectedDept: string,
+  catalog?: CatalogState
 ): FacultyValuationRecord[] {
   return records.filter((r) => {
     if (selectedCollege && selectedCollege !== 'ALL' && r.collegeCode !== selectedCollege) {
@@ -155,7 +157,11 @@ export function filterValuationRecords(
     const term = searchTerm.toLowerCase();
     const nameMatch = r.facultyName.toLowerCase().includes(term);
     const deptMatch = r.dept.toLowerCase().includes(term);
-    const subjectsMatch = r.subjectCodes.some((code) => code.toLowerCase().includes(term));
+    const subjectsMatch = r.subjectCodes.some((code) => {
+      if (code.toLowerCase().includes(term)) return true;
+      const fullName = getSubjectFullName(code, catalog);
+      return fullName.toLowerCase().includes(term);
+    });
     const remarksMatch = (r.remarks || '').toLowerCase().includes(term);
 
     return nameMatch || deptMatch || subjectsMatch || remarksMatch;
